@@ -16,11 +16,20 @@ import time
 from dataclasses import asdict
 
 from . import parse
-from .config import DEFAULT_TOML, INIT_MARKER, config_dir, load_config, state_dir
+from .config import DEFAULT_TOML, INIT_MARKER, Config, config_dir, load_config, state_dir
 from .rules import evaluate
 from .state import STOP_FILE, State
 
 __all__ = ["main"]
+
+
+def _load_config() -> Config | None:
+    """설정 오류는 traceback 대신 한 줄로 알린다. None 이면 호출한 쪽이 종료 코드 2 를 돌려준다."""
+    try:
+        return load_config()
+    except (OSError, ValueError) as exc:
+        print(f"설정 오류: {exc}")
+        return None
 
 
 def _check(command: str) -> int:
@@ -34,7 +43,9 @@ def _check(command: str) -> int:
     if not orders:
         print("주문 아님 — 통과")
         return 0
-    config = load_config()
+    config = _load_config()
+    if config is None:
+        return 2
     state = State.load(state_dir(), now)
     stopped = (config_dir() / STOP_FILE).exists()
     worst = 0
@@ -77,7 +88,10 @@ def main(argv: list[str] | None = None) -> int:
     if a.cmd == "config":
         print(cfg_path)
         print(cfg_path.read_text(encoding="utf-8") if cfg_path.exists() else "(없음 — 기본값 사용. `kog init`)")
-        print(load_config())
+        config = _load_config()
+        if config is None:
+            return 2
+        print(config)
         return 0
     if a.cmd == "status":
         s = State.load(state_dir(), time.time())
