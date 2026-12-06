@@ -105,7 +105,10 @@ def load_config(path: Path | None = None) -> Config:
         if (state_dir() / INIT_MARKER).exists():
             raise ValueError(f"설정 파일이 사라졌다({path}) — 사람이 `kog init` 으로 다시 만든다")
         return Config()
-    data = tomllib.loads(path.read_text(encoding="utf-8"))
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except tomllib.TOMLDecodeError as exc:
+        raise ValueError(f"설정 파일 문법 오류 — {exc} ({path})") from exc
     default = Config()
     known = {f.name for f in fields(Config)}
     unknown = sorted(set(data) - known)
