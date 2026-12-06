@@ -29,5 +29,13 @@ packages = ["kiwoom_order_guard"]
 line-length = 120
 target-version = "py311"
 
+[tool.ruff.lint]
+# 기본 규칙(E4·E7·E9·F)에 PLW1514(unspecified-encoding)를 더한다. Windows 기본 인코딩은 cp1252/cp949 라
+# encoding= 없는 open()/read_text() 는 한글 파일에서 UnicodeDecodeError 를 낸다. 아직 preview 규칙이라
+# preview 를 켜되 explicit-preview-rules 로 이름을 적은 preview 규칙만 켠다.
+extend-select = ["PLW1514"]
+preview = true
+explicit-preview-rules = true
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -224,7 +224,7 @@ def test_daily_and_per_code_limits_and_kst_reset(home):
 
 
 def test_stop_file_blocks_buy_allows_sell_and_cancel(home):
-    (home / "STOP").write_text("x")
+    (home / "STOP").write_text("x", encoding="utf-8")
     assert "비상정지" in hook.decide(buy(), now=NOW)[0]
     assert hook.decide(bash("kiwoomcli domestic orders sell --code 005930 --qty 1 --order-type limit --price 1000 "
                             "--confirm"), now=NOW) == []
@@ -336,7 +336,7 @@ def test_hook_exit_codes_and_utf8_stdin_under_cp949_locale(home):
 def test_post_hook_records(home):
     ev = json.dumps(buy(), ensure_ascii=False).encode("utf-8")
     assert _run(ev, home, "post").returncode == 0
-    state = json.loads((home / "state" / "state.json").read_text())
+    state = json.loads((home / "state" / "state.json").read_text(encoding="utf-8"))
     assert state["total"] == 1 and state["by_code"] == {"005930": 1}
 
 
@@ -416,7 +416,7 @@ def test_editing_this_repo_readme_with_config_path_passes():
 
 def test_settings_write_keeping_guard_enabled_passes(tmp_path_factory):
     settings = tmp_path_factory.mktemp("claude") / "settings.json"
-    settings.write_text('{"enabledPlugins": {"kiwoom-order-guard@kiwoom-order-guard": true}}')
+    settings.write_text('{"enabledPlugins": {"kiwoom-order-guard@kiwoom-order-guard": true}}', encoding="utf-8")
     keep = '{"permissions": {"allow": ["Bash(ls)"]}, "enabledPlugins": {"kiwoom-order-guard@kiwoom-order-guard": true}}'
     drop = '{"permissions": {"allow": ["Bash(ls)"]}}'
     ok = {"tool_name": "Write", "tool_input": {"file_path": str(settings), "content": keep}}
