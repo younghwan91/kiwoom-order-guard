@@ -245,11 +245,20 @@ def test_block_and_white_lists(home):
     ('blocklist = "005930"\n', "형식"),
     ("max_qty = -1\n", "형식"),
     ("allow_market_buy = 1\n", "형식"),
+    ('blocklist = ["005930"\n', "config.toml"),
 ])
 def test_bad_config_blocks_orders(home, text, needle):
     write_config(home, text)
     [r] = hook.decide(buy(), now=NOW)
     assert needle in r
+
+
+def test_toml_syntax_error_names_file_but_lets_sell_through(home):
+    write_config(home, 'blocklist = ["005930"\n')
+    [r] = hook.decide(buy(), now=NOW)
+    assert "문법 오류" in r and str(home / "config.toml") in r
+    sell = "kiwoomcli domestic orders sell --code 005930 --qty 1 --order-type limit --price 1000 --confirm"
+    assert hook.decide(bash(sell), now=NOW) == []   # 설정을 못 읽어도 매도는 통과
 
 
 def test_missing_config_after_init_blocks(home):
