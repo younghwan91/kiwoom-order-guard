@@ -261,6 +261,17 @@ def test_toml_syntax_error_names_file_but_lets_sell_through(home):
     assert hook.decide(bash(sell), now=NOW) == []   # 설정을 못 읽어도 매도는 통과
 
 
+@pytest.mark.parametrize("argv", [["config"], ["check", BUY.format(c="005930", q=1, p=1000)]])
+def test_cli_reports_bad_config_in_one_line(home, capsys, argv):
+    from kiwoom_order_guard import cli
+    write_config(home, "max_qty = -1\n")
+    assert cli.main(argv) == 2
+    out = capsys.readouterr().out
+    assert "설정 오류: max_qty 의 형식이 틀림" in out and "Traceback" not in out
+    if argv == ["config"]:   # 어디를 고칠지 보이게 경로와 원문을 먼저
+        assert out.index(str(home / "config.toml")) < out.index("max_qty = -1") < out.index("설정 오류")
+
+
 def test_missing_config_after_init_blocks(home):
     from kiwoom_order_guard import cli
     assert cli.main(["init"]) == 0
