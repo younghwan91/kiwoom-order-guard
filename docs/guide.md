@@ -34,7 +34,20 @@ flowchart LR
 
 ## 검사 규칙 세부 사항
 
-기본 한도 표는 [README](../README.md#검사-규칙과-기본값)에 있다.
+요약은 [README](../README.md#검사-규칙과-기본값)에 있다. 전체 규칙과 기본값은 다음과 같다.
+
+| 검사 | 기본값 | 대상 |
+|---|---|---|
+| 1건 금액 상한 | 국내 100만원 / 해외 $1,000 | 신규 매수, 국내 정정 |
+| 1건 수량 상한 | 1,000주 | 신규 매수, 국내 정정 |
+| 시장가류 매수 (금액을 미리 모름) | 차단 | 신규 매수 |
+| 같은 매수 반복 (에이전트 재시도 루프) | 120초 동안 차단 | 신규 매수 |
+| 하루 / 종목당 매수 시도 | 20건 / 5건 | 신규 매수 |
+| 허용 목록 (비어 있지 않을 때) | 꺼짐 | 신규 매수 |
+| 차단 목록 | 비어 있음 | 매수와 매도 둘 다 |
+| 비상정지 (`kog stop`) | 꺼짐 | 매수, 정정 |
+| 해외 정정, 환전 (가드가 금액을 못 잼) | 차단 | — |
+| 에이전트가 가드 설정을 바꾸거나 가드를 끄려는 시도 | 차단 | 모든 도구 |
 
 - **매도**는 급락 때 청산을 막지 않도록 금액·수량 상한, 횟수, 반복 검사에서 뺀다. 상한까지 걸려면 `apply_caps_to_sell`.
   **취소**는 위험을 줄이므로 통과한다.
@@ -95,9 +108,22 @@ flowchart LR
 | `kog stop` / `kog resume` | 비상정지 켜기 / 풀기 (`resume` 은 에이전트가 못 한다) |
 | `kog check '<명령>'` | Bash 명령 하나를 판정만 해 본다(기록 안 함) |
 
+설치 없이 바로 실행할 때:
+
+```bash
+uvx --from git+https://github.com/younghwan91/kiwoom-order-guard kog init     # 기본 설정 파일 생성
+uvx --from git+https://github.com/younghwan91/kiwoom-order-guard kog config   # 설정 위치·내용 확인
+```
+
 ## 개발
 
 ```bash
 uv sync
 uv run pytest -q
+```
+
+README 데모 화면(`docs/images/demo-block.svg`)을 직접 다시 만드는 명령(레포 루트에서):
+
+```bash
+uv run --no-project --python 3.13 --with rich python scripts/demo.py
 ```
