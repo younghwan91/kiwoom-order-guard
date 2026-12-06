@@ -34,7 +34,20 @@ flowchart LR
 
 ## Inspection Rule Details
 
-See the [README](../README.en.md#inspection-rules--defaults) for the default limits table.
+See the [README](../README.en.md#inspection-rules--defaults) for a quick summary. The full table of rules and defaults is below:
+
+| Check | Default | Scope |
+|---|---|---|
+| Per-order amount cap | Domestic 1,000,000 KRW / Overseas $1,000 | New buys, domestic modifies |
+| Per-order quantity cap | 1,000 shares | New buys, domestic modifies |
+| Market-type buys (unknown upfront amount) | Blocked | New buys |
+| Repeated identical buy (agent retry loop) | Blocked for 120s | New buys |
+| Daily / per-ticker buy attempts | 20 / 5 | New buys |
+| Allowlist (when non-empty) | Disabled | New buys |
+| Blocklist | Empty | Both buys and sells |
+| Emergency stop (`kog stop`) | Off | Buys, modifies |
+| Overseas modifies, FX exchange (guard cannot measure amount) | Blocked | — |
+| Agent attempts to modify guard config or disable the guard | Blocked | All tools |
 
 - **Sells** are exempt from amount/quantity caps, count limits, and duplicate checks so liquidation during sharp drops is never blocked. Set `apply_caps_to_sell` to cap sells as well.
   **Cancels** reduce risk and pass through.
@@ -94,9 +107,22 @@ This hook is a seatbelt, not a vault.
 | `kog stop` / `kog resume` | Enable / clear emergency stop (`resume` cannot be run by an agent) |
 | `kog check '<cmd>'` | Dry-run inspection of a single Bash command (no recording) |
 
+Run directly without installing:
+
+```bash
+uvx --from git+https://github.com/younghwan91/kiwoom-order-guard kog init     # Create default config file
+uvx --from git+https://github.com/younghwan91/kiwoom-order-guard kog config   # Show config path and contents
+```
+
 ## Development
 
 ```bash
 uv sync
 uv run pytest -q
+```
+
+Reproduce the README demo screen (`docs/images/demo-block.svg`, from the repo root):
+
+```bash
+uv run --no-project --python 3.13 --with rich python scripts/demo.py
 ```
