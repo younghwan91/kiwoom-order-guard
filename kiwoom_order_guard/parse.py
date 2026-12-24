@@ -27,7 +27,8 @@ from .shell import Segment, ShellSyntaxError, command_words, is_text_only, progr
 
 __all__ = ["SCRIPT_EXT", "SHELL_TOOLS", "Order", "Unparseable", "is_stock_code", "looks_like_order", "orderish_text", "orders_from_event"]
 
-# 셸 명령을 tool_input.command 로 받는 도구. Monitor 도 Bash 매처의 PreToolUse 를 탄다(Claude Code 훅 문서).
+# 셸 명령을 tool_input.command 로 받는 도구. hooks.json 매처에 Monitor 를 적어야 Monitor 로 들어온다 —
+# Bash 만 적으면 같은 명령이 Bash 호출로 와서, 기록되지 않는 매수를 가려낼 수 없다(Claude Code 훅 문서).
 SHELL_TOOLS = {"Bash", "PowerShell", "Monitor"}
 SCRIPT_EXT = (".sh", ".bash", ".zsh", ".py", ".ps1", ".bat", ".cmd")
 

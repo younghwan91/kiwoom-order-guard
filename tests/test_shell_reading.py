@@ -130,9 +130,10 @@ def test_powershell_and_monitor_run_shell_commands_too():
 
 def test_hooks_json_matches_every_shell_tool():
     hooks = json.loads((ROOT / "hooks/hooks.json").read_text(encoding="utf-8"))["hooks"]
-    for event in ("PreToolUse", "PostToolUse", "PostToolUseFailure"):
-        tools = {t for group in hooks[event] for t in group["matcher"].split("|")}
-        assert parse.SHELL_TOOLS - {"Monitor"} <= tools, event   # Monitor 는 Bash 매처가 함께 받는다
+    matched = {event: {t for group in groups for t in group["matcher"].split("|")} for event, groups in hooks.items()}
+    assert parse.SHELL_TOOLS <= matched["PreToolUse"]
+    for event in ("PostToolUse", "PostToolUseFailure"):
+        assert parse.SHELL_TOOLS - {"Monitor"} <= matched[event], event   # Monitor 뒤에는 Post 훅이 돌지 않는다
 
 
 def test_repeat_is_caught_when_only_the_spelling_differs():

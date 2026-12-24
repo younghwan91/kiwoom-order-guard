@@ -5,12 +5,13 @@ from __future__ import annotations
 import io
 import json
 import sys
+import tomllib
 from datetime import datetime
 from pathlib import Path
 
 import pytest
 
-from kiwoom_order_guard import cli, hook, protect, state
+from kiwoom_order_guard import __version__, cli, hook, protect, state
 from kiwoom_order_guard.config import Config
 
 ROOT = Path(__file__).parents[1]
@@ -45,6 +46,13 @@ def test_hooks_json_runs_the_right_command_for_every_event():
         assert "mcp__.*" in group["matcher"].split("|"), event
         assert group["hooks"][0]["command"].endswith(tail), event
     assert protect.EDIT_TOOLS <= set(hooks["PreToolUse"][0]["matcher"].split("|"))
+
+
+def test_every_file_names_the_same_version():
+    """plugin.json 의 버전이 그대로면 설치한 사람은 새 코드를 받지 못한다."""
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    plugin = json.loads((ROOT / ".claude-plugin/plugin.json").read_text(encoding="utf-8"))
+    assert project["version"] == plugin["version"] == __version__
 
 
 def test_a_crash_inside_the_guard_blocks_the_order(monkeypatch):
