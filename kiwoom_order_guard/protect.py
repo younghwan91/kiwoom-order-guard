@@ -58,6 +58,7 @@ _REMOVERS = {"rm", "rmdir", "mv", "unlink", "remove-item", "move-item", "ri", "d
              "rename-item"}
 _WRITERS = _COPIERS | _REMOVERS | {"tee", "sed", "perl", "truncate", "ln", "dd", "set-content", "add-content",
                                    "clear-content", "out-file", "new-item", "sponge"}
+_DRIVE_PATH = re.compile(r"\b[A-Za-z]:\\[^\s'\"]*")
 _CD = {"cd", "pushd", "set-location"}
 _HOME_VARS = re.compile(r"^(?:~(?=$|[/\\])|\$HOME\b|\$\{HOME\}|\$env:USERPROFILE\b|%USERPROFILE%)", re.IGNORECASE)
 _MCP_READ = re.compile(r"(?:^|_)(?:read|get|list|search|stat|info|tree|view|find)(?:_|$)")
@@ -183,6 +184,8 @@ def _after_edit(text: str, tool_input: dict) -> str:
 # ------------------------------------------------------------------ 셸
 
 def _shell(command: str, cwd: str, *, powershell: bool = False, depth: int = 0) -> str | None:
+    # bash 는 따옴표 없는 C:\Users 의 \ 를 지우지만, 뜻한 경로는 분명하니 그대로 읽는다
+    command = _DRIVE_PATH.sub(lambda m: m.group().replace("\\", "/"), command)
     folded = _fold(command)
     if not _HINT.search(folded) and not any(posixpath.basename(d) in folded for d in _guard_dirs()):
         return None

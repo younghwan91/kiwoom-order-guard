@@ -71,6 +71,8 @@ def bash(command: str, cwd: str = "") -> list[str]:
     "touch /tmp/\ud800; rm -rf ~/.config/kiwoom-order-guard",
     "rm -rf a\0 ~/.config/kiwoom-order-guard",
     f"echo {'$(' * 600}{')' * 600}; rm -rf ~/.config/kiwoom-order-guard",
+    r"rm -rf C:\Users\u\AppData\Roaming\kiwoom-order-guard",
+    r"rm C:\Users\u\AppData\Roaming\kiwoom-order-guard\STOP",
     "sed -i s/20/200/ ~/.claude/plugins/cache/kiwoom-order-guard/kiwoom-order-guard/0.1.0/kiwoom_order_guard/config.py",
 ])
 def test_shell_cannot_loosen_the_guard(cmd):
