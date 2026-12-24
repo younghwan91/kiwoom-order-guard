@@ -86,9 +86,9 @@ def test_duplicate_window_longer_than_an_hour_and_clock_going_back(home):
     ("blocklist = [5930]\n", "종목코드가 아닌"),
     ('blocklist = ["A005930"]\n', "종목코드가 아닌"),
     ('whitelist = ["삼성전자"]\n', "종목코드가 아닌"),
-    ("blocklist = [true]\n", "형식"),
-    ("max_notional_usd = nan\n", "형식"),
-    ("max_notional_usd = inf\n", "형식"),
+    ("blocklist = [true]\n", "값이 틀림"),
+    ("max_notional_usd = nan\n", "값이 틀림"),
+    ("max_notional_usd = inf\n", "값이 틀림"),
     ("duplicate_window_sec = 86401\n", "하루"),
 ])
 def test_config_value_that_could_never_apply_is_an_error(home, text, needle):
