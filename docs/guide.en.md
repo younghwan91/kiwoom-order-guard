@@ -89,7 +89,8 @@ This hook is a seatbelt, not a vault.
   - Manual orders clicked by a human in the Trading Surface UI
 - **Outside Claude Code.** Hooks only run in Claude Code; MCP calls from Claude Desktop, Codex, or Cursor pass through.
   The official plugin docs note the same limitation.
-- **When the hook fails to start.** Without `uv`, or when the hook times out, Claude Code lets the call through. The official plugin behaves the same way.
+- **When the hook fails to start.** Without `uv`, or when the hook times out (600 seconds by default), Claude Code lets the call through. The official plugin behaves the same way.
+  So that a slow verdict never gets that far, the guard blocks any command it cannot finish judging within 10 seconds of CPU time (or 30 seconds of real time).
   If `uv` is present but Python 3.13 cannot be found or downloaded (offline), every tool the hook covers is blocked; run `uv python install 3.13`.
 - **Orders sent at the same moment.** Counts and repeats are recorded after execution. Buys sent simultaneously by two sessions or subagents
   do not see each other, and an order interrupted with Esc is not recorded.
