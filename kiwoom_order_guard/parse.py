@@ -21,9 +21,9 @@ from __future__ import annotations
 
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
-from .shell import Segment, ShellSyntaxError, command_words, is_text_only, program, split
+from .shell import Segment, ShellSyntaxError, command_words, is_text_only, program, split, substitutes
 
 __all__ = ["SCRIPT_EXT", "SHELL_TOOLS", "Order", "Unparseable", "is_stock_code", "looks_like_order", "orderish_text", "orders_from_event"]
 
@@ -143,7 +143,7 @@ def _from_segments(segments: list[Segment]) -> list[Order]:
         text_only = is_text_only(words)
         # kog check 와 글자만 다루는 명령(grep·echo·git…)은 인자를 실행하지 않는다 — 단 $( )·백틱은 셸이 실행한다
         for tok in seg.words:
-            runs = "$(" in tok or "`" in tok
+            runs = substitutes(tok)
             if tok != "order-preview" and orderish_text(tok) and (runs or not text_only):
                 raise Unparseable("따옴표·bash -c·$( ) 로 감싼 주문 명령은 해석하지 않는다 — 주문 명령을 그대로 실행")
         if text_only:
@@ -189,12 +189,11 @@ def _from_words(seg: list[str]) -> Order | None:
             raise Unparseable(f"매수·매도 구분이 변수임: {action!r}")
         if group == "orders" and action in _WRITE_ORDERS:
             flags, extra = _flags(seg[i + 3:])
-            if "confirm" not in flags:
-                if action.endswith("cancel") or not any(_expands(t) for t in extra):
-                    return None  # 미전송 프리뷰
-                _reject_extra(extra)  # 변수 안에 --confirm 이 있을 수 있다
-            if not action.endswith("cancel"):
-                _reject_extra([*extra, *([flags["confirm"]] if flags["confirm"] else [])])
+            cancel = action.endswith("cancel")
+            if "confirm" not in flags and (cancel or not any(_expands(t) for t in extra)):
+                return None  # 미전송 프리뷰
+            if not cancel:  # 남는 변수 안에 --confirm 이나 다른 --qty 가 있을 수 있다
+                _reject_extra(extra + ([flags["confirm"]] if flags.get("confirm") else []))
             return _from_cli(market, action, flags)
     if orderish_text(" ".join(seg)):
         raise Unparseable("주문처럼 보이는데 명령 구조를 읽지 못함")
@@ -328,7 +327,7 @@ def _from_mcp(tool_input: dict) -> list[Order]:
     order = _from_words(["kiwoomcli", *path, *_as_args(flags)])
     if order is None:
         raise Unparseable(f"주문 명령 경로를 읽지 못함: {tool_input.get('command_path')!r}")
-    return [Order("mcp", order.kind, order.side, order.code, order.qty, order.price, order.order_type, order.market)]
+    return [replace(order, source="mcp")]
 
 
 def _as_args(flags: dict[str, str]) -> list[str]:

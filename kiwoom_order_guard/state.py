@@ -15,13 +15,13 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from .config import MAX_WINDOW_SEC
 from .rules import Recent
 
-__all__ = ["KEEP_RECENT_SEC", "STOP_FILE", "State", "StateError", "is_stopped", "kst_date", "locked", "writable"]
+__all__ = ["STOP_FILE", "State", "StateError", "is_stopped", "kst_date", "locked", "writable"]
 
 KST = timezone(timedelta(hours=9))  # 한국은 서머타임이 없다
 STOP_FILE = "STOP"
-KEEP_RECENT_SEC = 86_400  # 반복 차단 시간(duplicate_window_sec)의 최댓값이기도 하다
 
 
 class StateError(ValueError):
@@ -98,7 +98,7 @@ class State:
             recent = [Recent(str(r["key"]), float(r["at"])) for r in raw.get("recent") or []]
         except (AttributeError, KeyError, TypeError, ValueError) as exc:
             raise StateError(f"상태 파일의 모양이 틀림({exc!r}) — 사람이 확인하고 지운다: {path}") from exc
-        state.recent = [r for r in recent if abs(now - r.at) < KEEP_RECENT_SEC]
+        state.recent = [r for r in recent if abs(now - r.at) < MAX_WINDOW_SEC]
         return state
 
     def record(self, key: str, code: str, now: float) -> None:

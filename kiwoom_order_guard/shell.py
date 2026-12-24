@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-__all__ = ["Segment", "ShellSyntaxError", "command_words", "is_text_only", "program", "split"]
+__all__ = ["Segment", "ShellSyntaxError", "command_words", "is_text_only", "program", "split", "substitutes"]
 
 # 인자를 실행하지 않고 글자로만 다루는 명령 — 이걸로 시작하는 구간의 "orders buy" 는 주문이 아니다
 _TEXT_ONLY = {"grep", "egrep", "fgrep", "rg", "ag", "echo", "printf", "cat", "less", "more", "head", "tail",
@@ -101,6 +101,11 @@ def split(command: str, *, powershell: bool = False) -> list[Segment]:
         segments.append(new)
     _trace_pipes(segments)
     return [s for s in segments if s.words]
+
+
+def substitutes(word: str) -> bool:
+    """글자만 다루는 명령의 인자라도 ``$( )``·백틱 안은 셸이 실행한다."""
+    return "$(" in word or "`" in word
 
 
 def _pipe_sources(segments: list[Segment]) -> list[Segment]:

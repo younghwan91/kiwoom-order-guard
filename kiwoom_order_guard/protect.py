@@ -16,7 +16,7 @@ from pathlib import Path
 
 from .config import config_dir, state_dir
 from .parse import SHELL_TOOLS
-from .shell import Segment, ShellSyntaxError, command_words, is_text_only, program, split
+from .shell import Segment, ShellSyntaxError, command_words, is_text_only, program, split, substitutes
 
 __all__ = ["EDIT_TOOLS", "edited_text", "touches_guard"]
 
@@ -53,7 +53,9 @@ _READERS = {"stat", "file", "test", "[", "[[", "sort", "uniq", "cut", "cmp", "tr
             "cd", "pushd", "set-location", "realpath", "readlink", "get-content", "gc", "type", "dir",
             "get-childitem", "gci", "select-string", "sls", "test-path"}
 _GIT_READS = {"commit", "log", "diff", "grep", "show", "blame", "tag", "status", "notes"}
-_COPIERS = {"cp", "copy", "copy-item", "install", "rsync", "scp"}   # 마지막 인자만 쓴다
+_COPIERS = {"cp", "copy", "copy-item", "install", "rsync", "scp"}   # 원본은 읽기만 한다
+# 쓰는 곳을 마지막 인자 대신 플래그로 받는 형태(cp -t DIR, Copy-Item -Destination …)
+_TARGET_FLAG = re.compile(r"-\w{0,4}t$|-t|--t|-dest", re.IGNORECASE)
 _REMOVERS = {"rm", "rmdir", "mv", "unlink", "remove-item", "move-item", "ri", "del", "erase", "rd", "move", "ren",
              "rename-item"}
 _WRITERS = _COPIERS | _REMOVERS | {"tee", "sed", "perl", "truncate", "ln", "dd", "set-content", "add-content",
@@ -225,17 +227,18 @@ def _segment(seg: Segment, words: list[str], command: str, cwd: str) -> str | No
     text = _fold(" ".join(words))
     if is_text_only(words) and not seg.feeds_runner:
         # 글자만 다뤄도 $( )·백틱 안은 셸이 실행한다
-        text = _fold(" ".join(w for w in words if "$(" in w or "`" in w))
+        text = _fold(" ".join(w for w in words if substitutes(w)))
     if _HUMAN_ONLY.search(text) or _PLUGIN_OFF.search(text) or "disableallhooks" in text:
         return _HUMAN
-    if _STOP.search(text) and _DELETE.search(text) and (".config" in command or "kiwoom-order-guard" in command):
+    head = program(words)
+    deletes = head in _REMOVERS or _DELETE.search(text)   # 뒤의 것은 find … -exec rm
+    if _STOP.search(text) and deletes and (".config" in command or "kiwoom-order-guard" in command):
         return _HUMAN
 
-    head = program(words)
     reads = _reads_only(words) and not seg.feeds_shell
     if reads:
-        written = [w for w in words if "$(" in w or "`" in w]
-    elif head in _COPIERS:
+        written = [w for w in words if substitutes(w)]
+    elif head in _COPIERS and not any(_TARGET_FLAG.match(w) for w in words[1:]):
         written = [w for w in words[1:] if not w.startswith("-")][-1:]
     else:
         written = [part for w in seg.words for part in {w, w.partition("=")[2]} if part]
