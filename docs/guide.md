@@ -84,7 +84,7 @@ flowchart LR
 이 훅은 안전벨트지 금고가 아니다.
 
 - **훅을 거치지 않는 호출.** 다음 주문은 보지 않는다.
-  - 스크립트 파일을 실행하는 주문(`bash o.sh`) — `.sh`·`.bash`·`.zsh`·`.py`·`.ps1`·`.bat`·`.cmd` 파일에 새로 쓸 때만 막는다
+  - 스크립트 파일을 실행하는 주문(`bash o.sh`) — `.sh`·`.bash`·`.zsh`·`.py`·`.ps1`·`.bat`·`.cmd` 파일에 새로 쓸 때만 막는다. MCP 셸 도구는 `command`·`cmd`·`script` 필드만 본다
   - 에이전트가 파이썬으로 REST 를 직접 부르는 주문
   - 플러그인 런타임 HTTP 에 직접 `POST` 하는 주문
   - 사람이 Trading Surface 화면에서 직접 누른 주문

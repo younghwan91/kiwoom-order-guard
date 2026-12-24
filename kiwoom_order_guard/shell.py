@@ -18,7 +18,7 @@ _TEXT_ONLY = {"grep", "egrep", "fgrep", "rg", "ag", "echo", "printf", "cat", "le
 # 파이프로 받은 글자를 실행하는 명령
 _SHELLS = r"sh|bash|zsh|dash|ksh|fish|pwsh|powershell|iex|invoke-expression|eval|source|xargs|parallel"
 _SHELL_RUNNER = re.compile(rf"^(?:{_SHELLS})$")
-_ANY_RUNNER = re.compile(rf"^(?:{_SHELLS}|python[\d.]*|perl|ruby|node|ssh|at|batch)$")
+_ANY_RUNNER = re.compile(rf"^(?:{_SHELLS}|python[\d.]*|perl|ruby|node|ssh|at|batch|crontab)$")
 _ASSIGNMENT = re.compile(r"^\w+\+?=")
 _PREFIXES = {"then", "do", "else", "elif", "if", "!", "time", "sudo", "env", "command", "nohup", "exec"}
 
@@ -26,6 +26,8 @@ _REDIRECT = re.compile(r"<<<|<<-|<<|<>|<&|>>|>&|>\||[<>]")
 _OPERATOR = re.compile(r"&&|\|\||\|&|;;|[;&|()]")
 # 특별한 뜻이 없는 글자는 한꺼번에 읽는다(긴 명령에서 한 글자씩 붙이면 느리다)
 _PLAIN = re.compile(r"[^\s'\"\\`$#<>&;|(){}]+")
+# "$(cat <<'EOF' … EOF)" — 따옴표 친 heredoc 을 그대로 내보낼 뿐이다(Claude Code 가 커밋 메시지를 쓰는 형태)
+_LITERAL_CAT = re.compile(r"\$\(cat <<-?\s*(['\"])(\w+)\1\n(?:(?![ \t]*\2[ \t]*\n)[^\n]*\n)*\2\n?\s*\)")
 _MAX_DEPTH = 40
 
 
@@ -105,6 +107,7 @@ def split(command: str, *, powershell: bool = False) -> list[Segment]:
 
 def substitutes(word: str) -> bool:
     """글자만 다루는 명령의 인자라도 ``$( )``·백틱 안은 셸이 실행한다."""
+    word = _LITERAL_CAT.sub("", word)
     return "$(" in word or "`" in word
 
 
