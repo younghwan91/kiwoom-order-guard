@@ -18,7 +18,7 @@ class Recent:
 
 
 def order_key(order: Order) -> str:
-    price = "" if order.price is None else f"{order.price:g}"
+    price = "" if order.price is None else repr(order.price)
     return f"{order.market}|{order.kind}|{order.side}|{order.code.upper()}|{order.qty}|{price}|{order.order_type}"
 
 
