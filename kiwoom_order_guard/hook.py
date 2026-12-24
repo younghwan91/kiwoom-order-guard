@@ -6,8 +6,9 @@
 
 판정 순서
 1. 가드 설정·상태를 건드리거나 가드를 끄려는 도구 호출 → 차단
-2. 주문 전송·주문표 생성 → :func:`rules.evaluate`. 한 호출에 주문이 여럿이면 앞 주문을 센 뒤 다음을 본다
-주문이 아닌 호출은 정규식 한 번으로 통과한다.
+2. 주문이 든 스크립트 파일 쓰기 → 차단
+3. 주문 전송·주문표 생성 → :func:`rules.evaluate`. 한 호출에 주문이 여럿이면 앞 주문을 센 뒤 다음을 본다
+주문도 가드도 아닌 호출은 명령을 나누지 않고 정규식만 보고 통과한다.
 """
 
 from __future__ import annotations
@@ -56,7 +57,8 @@ def decide(event: dict, *, now: float | None = None) -> list[str]:
         return [f"주문으로 보이는데 해석하지 못해 막는다 — {exc}"]
     if not orders:
         return []
-    if event.get("tool_name") == "Monitor" and any(counts_toward_limits(o) for o in orders):
+    buys = any(counts_toward_limits(o) for o in orders)
+    if event.get("tool_name") == "Monitor" and buys:
         # PostToolUse 는 Monitor 에 돌지 않아 횟수·반복에 남지 않는다
         return ["Monitor 로 낸 매수는 횟수를 셀 수 없어 막는다 — Bash 로 한 건씩 실행"]
     try:
@@ -66,13 +68,13 @@ def decide(event: dict, *, now: float | None = None) -> list[str]:
         if all(_risk_reducing(o) for o in orders):
             return []
         return [f"설정을 읽지 못해 매수·정정을 막는다 — {exc}"]
-    if any(counts_toward_limits(o) for o in orders) and not writable(state_dir()):
+    if buys and not writable(state_dir()):
         return [f"상태 폴더({state_dir()})에 쓸 수 없어 횟수 제한을 지킬 수 없다 — 매수를 막는다"]
 
     try:
         state = State.load(state_dir(), now)
     except StateError as exc:
-        if any(counts_toward_limits(o) for o in orders):
+        if buys:
             return [f"횟수를 알 수 없어 매수를 막는다 — {exc}"]
         state = State(path=state_dir())  # 매도·취소·정정은 횟수를 쓰지 않는다
     stopped = is_stopped(config_dir())

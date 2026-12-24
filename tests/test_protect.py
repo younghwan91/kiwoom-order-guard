@@ -64,6 +64,9 @@ def bash(command: str, cwd: str = "") -> list[str]:
     "cat /tmp/new.toml | tee ~/.config/kiwoom-order-guard/config.toml",
     "cp /tmp/new.toml ~/.config/kiwoom-order-guard/config.toml",
     "rm -rf ~/.claude/plugins/cache",
+    "cp -t ~/.config/kiwoom-order-guard /tmp/config.toml",
+    "cp -vt ~/.config/kiwoom-order-guard /tmp/config.toml",
+    "install --target-directory=$HOME/.config/kiwoom-order-guard /tmp/config.toml",
     "echo ${line%% #*}; rm -rf ~/.config/kiwoom-order-guard",
     "bash <<< 'rm -rf ~/.config/kiwoom-order-guard'",
     "cat <<EOF\n# $(rm -rf ~/.config/kiwoom-order-guard)\nEOF",
@@ -90,6 +93,9 @@ def test_relative_path_is_resolved_against_the_session_folder(home):
     r"Remove-Item -Recurse $env:LOCALAPPDATA\kiwoom-order-guard",
     r"Remove-Item $env:APPDATA\kiwoom-order-guard\stop",
     "Get-Date\nkog resume",
+    "Remove-Item ~/.config/*/STOP",
+    "cd ~/.config; del */STOP",
+    "Copy-Item -Destination ~/.config/kiwoom-order-guard/config.toml -Path /tmp/x.toml",
 ])
 def test_powershell_cannot_loosen_the_guard(cmd):
     assert tool("PowerShell", command=cmd)

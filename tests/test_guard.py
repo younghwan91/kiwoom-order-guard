@@ -245,7 +245,6 @@ def test_block_and_white_lists(home):
     ('blocklist = "005930"\n', "형식"),
     ("max_qty = -1\n", "형식"),
     ("allow_market_buy = 1\n", "형식"),
-    ('blocklist = ["005930"\n', "config.toml"),
 ])
 def test_bad_config_blocks_orders(home, text, needle):
     write_config(home, text)

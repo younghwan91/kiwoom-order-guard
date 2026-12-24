@@ -1,6 +1,6 @@
 """설정과 상태 파일 위치.
 
-설정은 사람이 직접 고친다. 에이전트가 이 폴더를 건드리는 도구 호출은 훅이 막는다(:mod:`.hook`).
+설정은 사람이 직접 고친다. 에이전트가 이 폴더를 건드리는 도구 호출은 훅이 막는다(:mod:`.protect`).
 상태(횟수·최근 주문·초기화 표시)는 설정과 다른 폴더에 둔다 — 설정 폴더를 통째로 옮겨도
 "한 번 초기화했는데 설정이 없다"는 걸 알아채고 주문을 막는다.
 """
@@ -16,10 +16,10 @@ from pathlib import Path
 
 from .parse import is_stock_code
 
-__all__ = ["DEFAULT_TOML", "INIT_MARKER", "Config", "config_dir", "load_config", "state_dir"]
+__all__ = ["DEFAULT_TOML", "INIT_MARKER", "MAX_WINDOW_SEC", "Config", "config_dir", "load_config", "state_dir"]
 
 INIT_MARKER = "initialized"
-_MAX_WINDOW_SEC = 86_400  # 최근 매수를 하루치만 보관한다(state.KEEP_RECENT_SEC)
+MAX_WINDOW_SEC = 86_400  # 반복 차단 시간의 최댓값이자 최근 매수를 보관하는 기간(:mod:`.state`)
 
 
 def _guard_home() -> Path | None:
@@ -113,8 +113,8 @@ def _coerce(name: str, value: object, default: object, path: Path) -> object:
     if isinstance(default, int):
         if isinstance(value, bool) or not isinstance(value, int) or value < 0:
             raise bad()
-        if name == "duplicate_window_sec" and value > _MAX_WINDOW_SEC:
-            raise ValueError(f"{name} 는 {_MAX_WINDOW_SEC}(하루)까지 — {path}")
+        if name == "duplicate_window_sec" and value > MAX_WINDOW_SEC:
+            raise ValueError(f"{name} 는 {MAX_WINDOW_SEC}(하루)까지 — {path}")
         return value
     if isinstance(default, float):
         if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value) or value < 0:
