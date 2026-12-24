@@ -37,6 +37,7 @@ _RAW_HINT = re.compile(rb"kiwoom|kw_runtime|\bkog\b|order-preview")
 # 평소 판정은 수 밀리초다. CPU 시간으로 재서 기계가 바쁠 때 매도·취소까지 막지 않고, 벽시계는 멈춘 디스크에 대비한다.
 _CPU_BUDGET = 10.0
 _WALL_BUDGET = 30.0
+_STACK = 64 << 20   # 스레드의 기본 스택은 작아서(2MB 이하인 곳이 있다) 깊게 겹친 입력에 죽는다. 죽으면 명령이 실행된다
 
 
 class _OutOfTime(Exception):
@@ -113,6 +114,7 @@ def _decide_in_time(event: dict) -> list[str]:
             done.append(exc)
 
     cpu, wall = time.process_time(), time.monotonic()
+    threading.stack_size(_STACK)
     worker = threading.Thread(target=judge, daemon=True)
     worker.start()
     while not done:
@@ -202,9 +204,13 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def run(argv: list[str] | None = None) -> None:
-    """프로세스를 끝낸다. 판정 스레드가 아직 돌고 있어도 종료 코드가 바뀌지 않게 정리 과정을 건너뛴다."""
-    code = main(argv)
+    """프로세스를 끝낸다. 0 과 2 밖의 종료 코드는 명령을 통과시키므로, main 이 끝까지 못 가면(stderr 에 못 쓴 경우 등) 2 로 끝낸다.
+
+    판정 스레드가 아직 돌고 있어도 종료 코드가 바뀌지 않게 정리 과정은 건너뛴다.
+    """
+    code = 2
     try:
+        code = main(argv)
         sys.stdout.flush()
         sys.stderr.flush()
     finally:

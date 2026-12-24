@@ -64,3 +64,20 @@ def test_the_budget_ends_well_before_the_hook_timeout():
     hooks = json.loads((ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
     for entry in (h for group in hooks for h in group["hooks"]):
         assert hook._CPU_BUDGET <= hook._WALL_BUDGET <= entry.get("timeout", 600) / 4   # 기본값 600초
+
+
+@pytest.mark.skipif(not Path("/dev/full").exists(), reason="리눅스에만 있는 장치")
+def test_a_refusal_that_cannot_be_printed_is_still_a_refusal():
+    with open("/dev/full", "wb") as full:
+        done = subprocess.run([sys.executable, "-m", "kiwoom_order_guard.hook"], input=_event(BUY).encode(), cwd=ROOT,
+                              stderr=full, timeout=60, check=False)
+    assert done.returncode == 2
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="스레드 스택 크기가 ulimit 을 따르는 곳")
+def test_deep_nesting_does_not_crash_the_judging_thread():
+    nested = "[" * 9_000 + json.dumps(BUY) + "]" * 9_000
+    event = f'{{"tool_name": "Bash", "tool_input": {{"command": {nested}}}}}'
+    done = subprocess.run(["sh", "-c", 'ulimit -s unlimited 2>/dev/null; exec "$0" -m kiwoom_order_guard.hook', sys.executable],
+                          input=event.encode(), cwd=ROOT, capture_output=True, timeout=60, check=False)
+    assert done.returncode == 2   # 죽으면(-11) Claude Code 가 명령을 실행한다
