@@ -46,7 +46,6 @@ _SETTINGS = re.compile(r"settings(?:\.local)?\.json")
 _OUR_KEY_TRUE = re.compile(r'"kiwoom-order-guard@[^"]*"\s*:\s*true')
 _OUR_KEY = re.compile(r'"kiwoom-order-guard@[^"]*"')
 _HOOK_OFF = ("disableAllHooks", "KIWOOM_ORDER_GUARD_HOME")
-_SCRIPT_EXT = (".sh", ".bash", ".zsh", ".py", ".ps1", ".bat", ".cmd")
 _EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 
 
@@ -74,7 +73,7 @@ def _touches_guard(event: dict) -> str | None:
             if name == "Write" and _disables_on_write(path, str(tool_input.get("content") or "")):
                 return human
             return None
-        if path.lower().endswith(_SCRIPT_EXT) and parse.orderish_text(body):
+        if path.lower().endswith(parse.SCRIPT_EXT) and parse.orderish_text(body):
             return "주문이 든 스크립트 파일은 쓰지 않는다 — 주문은 명령으로 한 건씩 직접 실행(가드가 검사할 수 있게)"
         return None
     blob = json.dumps(tool_input, ensure_ascii=False).replace("\\\\", "\\")
@@ -129,6 +128,9 @@ def decide(event: dict, *, now: float | None = None) -> list[str]:
         return [f"주문으로 보이는데 해석하지 못해 막는다 — {exc}"]
     if not orders:
         return []
+    if event.get("tool_name") == "Monitor" and any(counts_toward_limits(o) for o in orders):
+        # PostToolUse 는 Monitor 에 돌지 않아 횟수·반복에 남지 않는다
+        return ["Monitor 로 낸 매수는 횟수를 셀 수 없어 막는다 — Bash 로 한 건씩 실행"]
     try:
         config = load_config()
     except (OSError, ValueError) as exc:
