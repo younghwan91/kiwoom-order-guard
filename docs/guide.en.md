@@ -95,12 +95,12 @@ This hook is a seatbelt, not a vault.
   do not see each other, and an order interrupted with Esc is not recorded.
 - **Cannot guarantee prevention of guard tampering.** Writing or deleting the config/state directories or the installed plugin copy, `kog resume`, disabling the plugin, and `disableAllHooks` are blocked,
   but string matching can be worked around by a determined agent. Account-level limits remain the true last line of defense.
-  Read commands such as `cat` and `grep` are allowed. A `settings.json` that enables this plugin can only be changed with the Edit and Write tools, not from the shell.
+  Simple read commands such as `cat` and `grep` are allowed; a command that mentions the guard along with variables, `$( )`, loops or unknown programs is blocked. A `settings.json` that enables this plugin can only be changed with the Edit and Write tools, not from the shell.
 - **No market-price checks.** Previous close, price-limit bands, and deviation from current price are not in v0.1;
   they will not be added until quote response fields are verified against the live server.
 - **No risky-disclosure filtering.** Blocking halted, managed, or same-day rights-offering/CB-disclosure stocks is planned for the next release.
 - **When config cannot be read.** If the config file has a typo or is missing, buys and modifies are blocked, while cancels and sells pass through.
-  The blocklist is not applied in this state. A corrupted state file (the counts) also blocks buys only; `kog status` prints its path.
+  The blocklist and sell rules still apply as far as they can be read (none can if the TOML syntax is broken). A corrupted state file (the counts) also blocks buys only; `kog status` prints its path.
 - **Fail-safe false positives.** Order examples written inside heredoc documents are parsed and inspected as orders.
   Text-only commands such as `grep`, `echo`, `cat`, and `git` are exempted.
 - **Untested on real Windows hardware.** Only UTF-8 stdin reading has been verified in tests (simulating a cp949 locale).

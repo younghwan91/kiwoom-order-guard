@@ -40,12 +40,13 @@ _WRITE = r"(?:buy|sell|modify|cancel|credit-\w+|gold-\w+)\b"
 # 단어 사이의 쉼표는 파이썬 인자 목록(["orders", "buy", …])이다.
 _SENDS = re.compile(rf"\borders[\s,]+{_WRITE}|\bexchange[\s,]+request\b")
 _CONFIRM = re.compile(r"--confirm(?![\w-])")
-_PREVIEW = re.compile(r"(?<![\w./-])order-preview(?![\w./*-])")
+_PREVIEW = re.compile(r"(?<![\w./-])order-preview(?![\w/*-]|\.(?:md|py|js|ts|json|txt|sh|toml|ya?ml|html|\*))")
 # 구조 해석을 해 볼 만한 명령: --confirm 이나 주문 동작이 변수 안에 숨어 있을 수 있다.
 _CANDIDATE = re.compile(rf"\borders[\s,]+(?:{_WRITE}|\$)|\bexchange[\s,]+request\b|\border-preview\b"
                         r"|\b(?:domestic|overseas)[\s,]+orders\b")
 # 주문 명령을 변수·함수·별칭에 담고 --confirm 은 따로 붙이는 형태
 _STORED = re.compile(rf"\borders[\s,]+{_WRITE}|\bexchange[\s,]+request\b|\b(?:domestic|overseas)[\s,]+orders(?:$|[\s,]*[\])]|\s+\$)")
+_TEXT_SINKS = {"tee", "jq", "sort", "uniq", "cut", "tr", "sed", "awk", "base64", "nl", "column", "fold", "pbcopy", "xclip"}
 _SCHEDULERS = {"crontab", "at", "batch", "schtasks"}
 _SQUASH = re.compile(r"[\"'\\]")
 # 한 명령으로 여러 번 실행되는 구문: 구간 첫 단어 / 어디든(소문자로 비교)
@@ -152,6 +153,10 @@ def _from_segments(segments: list[Segment]) -> list[Order]:
     for seg in segments:
         words = command_words(seg.words)
         text_only = is_text_only(words)
+        given = seg.words[:len(seg.words) - len(words)]   # GIT_EDITOR='…' git commit 처럼 앞에 붙은 변수
+        for tok in [*given, *seg.outputs, *seg.inputs]:
+            if orderish_text(tok) and (tok in given or substitutes(tok)):
+                raise Unparseable("변수나 파일 자리에 든 주문은 해석하지 않는다 — 주문 명령을 그대로 실행")
         # kog check 와 글자만 다루는 명령(grep·echo·git…)은 인자를 실행하지 않는다 — 단 $( )·백틱은 셸이 실행한다
         for tok in seg.words:
             runs = substitutes(tok)
@@ -160,7 +165,11 @@ def _from_segments(segments: list[Segment]) -> list[Order]:
                                   "한 건으로, 판정만 볼 때는 kog check '<명령>' 으로")
         if text_only:
             # 인자를 그대로 내보내는 것은 echo·printf 뿐이다(grep 의 인자는 검색어)
-            if program(words) in ("echo", "printf") and orderish_text(" ".join(words)) and seg.feeds_runner:
+            text = " ".join(words)
+            if orderish_text(text) and any(substitutes(w) for w in words):
+                raise Unparseable("$( ) 와 함께 적힌 주문 글은 해석하지 않는다 — 주문 명령을 그대로 실행")
+            if program(words) in ("echo", "printf") and orderish_text(text) and (
+                    seg.feeds_runner or (seg.next is not None and not _only_text(seg.next))):
                 raise Unparseable("셸로 넘기는 주문 글은 해석하지 않는다 — 주문 명령을 그대로 실행")
             continue
         repeats = bool(words) and (words[0].lower() in _LOOP_HEADS or words[0] == "%"
@@ -175,6 +184,12 @@ def _from_segments(segments: list[Segment]) -> list[Order]:
     if orders and any(program(command_words(s.words)) in _SCHEDULERS for s in segments):
         raise Unparseable("예약 실행(crontab·at)하는 주문은 횟수를 셀 수 없어 막는다")
     return orders
+
+
+def _only_text(sink: Segment) -> bool:
+    """받은 글을 실행하지 않는 것이 분명한 명령인가(while read … eval, timeout 5 sh 는 아니다)."""
+    words = command_words(sink.words)
+    return is_text_only(words) or program(words) in _TEXT_SINKS
 
 
 def _files_written(seg: Segment) -> list[str]:
@@ -199,6 +214,7 @@ def _from_words(seg: list[str]) -> Order | None:
             return None
         flags, extra = _flags(rest, allowed=_PLUGIN_FLAGS)
         _reject_extra(extra)
+        _reject_variables(flags)
         return _from_plugin(flags)
     for i in range(len(seg) - 2):
         market, group, action = seg[i], seg[i + 1], seg[i + 2]
@@ -215,6 +231,7 @@ def _from_words(seg: list[str]) -> Order | None:
                 return None  # 미전송 프리뷰
             if not cancel:  # 남는 변수 안에 --confirm 이나 다른 --qty 가 있을 수 있다
                 _reject_extra(extra + ([flags["confirm"]] if flags.get("confirm") else []))
+                _reject_variables(flags)
             return _from_cli(market, action, flags)
     if orderish_text(" ".join(seg)):
         raise Unparseable("주문처럼 보이는데 명령 구조를 읽지 못함")
@@ -225,6 +242,13 @@ def _reject_extra(extra: list[str]) -> None:
     """공식 CLI 두 개 모두 주문에 위치 인자를 받지 않는다. 남는 글은 수량·--confirm 을 숨긴 변수일 수 있다."""
     if extra:
         raise Unparseable(f"해석하지 못한 인자 {extra[0]!r} — 변수 없이 --플래그 값 으로만 적는다")
+
+
+def _reject_variables(flags: dict[str, str]) -> None:
+    """따옴표 없는 변수는 값 하나가 아닐 수 있다(X='KRX --qty 5000')."""
+    for key, value in flags.items():
+        if _expands(value):
+            raise Unparseable(f"--{key} 값이 변수임: {value!r} — 값을 그대로 적는다")
 
 
 def _flags(tokens: list[str], *, allowed: set[str] | None = None) -> tuple[dict[str, str], list[str]]:
