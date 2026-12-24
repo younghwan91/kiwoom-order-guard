@@ -25,11 +25,12 @@ from dataclasses import dataclass, replace
 
 from .shell import Segment, ShellSyntaxError, command_words, is_text_only, program, split, substitutes
 
-__all__ = ["SCRIPT_EXT", "SHELL_TOOLS", "Order", "Unparseable", "is_stock_code", "looks_like_order", "orderish_text", "orders_from_event"]
+__all__ = ["COMMAND_KEYS", "SCRIPT_EXT", "SHELL_TOOLS", "Order", "Unparseable", "is_stock_code", "looks_like_order", "orderish_text", "orders_from_event"]
 
 # 셸 명령을 tool_input.command 로 받는 도구. hooks.json 매처에 Monitor 를 적어야 Monitor 로 들어온다 —
 # Bash 만 적으면 같은 명령이 Bash 호출로 와서, 기록되지 않는 매수를 가려낼 수 없다(Claude Code 훅 문서).
 SHELL_TOOLS = {"Bash", "PowerShell", "Monitor"}
+COMMAND_KEYS = ("command", "cmd", "script")   # MCP 셸 도구가 명령을 받는 필드
 SCRIPT_EXT = (".sh", ".bash", ".zsh", ".py", ".ps1", ".bat", ".cmd")
 
 _CONTINUATION = re.compile(r"\\\r?\n")
@@ -41,7 +42,11 @@ _SENDS = re.compile(rf"\borders[\s,]+{_WRITE}|\bexchange[\s,]+request\b")
 _CONFIRM = re.compile(r"--confirm(?![\w-])")
 _PREVIEW = re.compile(r"(?<![\w./-])order-preview(?![\w./*-])")
 # 구조 해석을 해 볼 만한 명령: --confirm 이나 주문 동작이 변수 안에 숨어 있을 수 있다.
-_CANDIDATE = re.compile(rf"\borders[\s,]+(?:{_WRITE}|\$)|\bexchange[\s,]+request\b|\border-preview\b")
+_CANDIDATE = re.compile(rf"\borders[\s,]+(?:{_WRITE}|\$)|\bexchange[\s,]+request\b|\border-preview\b"
+                        r"|\b(?:domestic|overseas)[\s,]+orders\b")
+# 주문 명령을 변수·함수·별칭에 담고 --confirm 은 따로 붙이는 형태
+_STORED = re.compile(rf"\borders[\s,]+{_WRITE}|\bexchange[\s,]+request\b|\b(?:domestic|overseas)[\s,]+orders(?:$|[\s,]*[\])]|\s+\$)")
+_SCHEDULERS = {"crontab", "at", "batch", "schtasks"}
 _SQUASH = re.compile(r"[\"'\\]")
 # 한 명령으로 여러 번 실행되는 구문: 구간 첫 단어 / 어디든(소문자로 비교)
 _LOOP_HEADS = {"for", "while", "until", "select", "function", "repeat", "foreach"}
@@ -100,7 +105,7 @@ def looks_like_order(event: dict) -> bool:
     name = str(event.get("tool_name") or "")
     if _MCP_SUBMIT.match(name):
         return True
-    return name in SHELL_TOOLS and bool(_CANDIDATE.search(_SQUASH.sub("", _joined(event))))
+    return (name in SHELL_TOOLS or name.startswith("mcp__")) and bool(_CANDIDATE.search(_SQUASH.sub("", _joined(event))))
 
 
 def orders_from_event(event: dict) -> list[Order]:
@@ -114,7 +119,8 @@ def orders_from_event(event: dict) -> list[Order]:
     try:
         segments = split(_command(event), powershell=name == "PowerShell")
     except ShellSyntaxError as exc:
-        if orderish_text(_joined(event)):
+        text = _SQUASH.sub("", _joined(event))
+        if orderish_text(text) or _CONFIRM.search(text):
             raise Unparseable(str(exc)) from exc
         return []
     return _from_segments(segments)
@@ -122,7 +128,11 @@ def orders_from_event(event: dict) -> list[Order]:
 
 def _command(event: dict) -> str:
     tool_input = event.get("tool_input")
-    return str(tool_input.get("command") or "") if isinstance(tool_input, dict) else ""
+    if not isinstance(tool_input, dict):
+        return ""
+    keys = COMMAND_KEYS if str(event.get("tool_name") or "").startswith("mcp__") else ("command",)
+    values = [tool_input.get(k) or "" for k in keys]
+    return "\n".join(" ".join(map(str, v)) if isinstance(v, list) else str(v) for v in values).strip("\n")
 
 
 def _joined(event: dict) -> str:
@@ -135,7 +145,8 @@ def _from_segments(segments: list[Segment]) -> list[Order]:
     orders: list[Order] = []
     live = [s for s in segments if not is_text_only(command_words(s.words))]
     live_order = any(orderish_text(" ".join(s.words)) for s in live)
-    if any(t.lower().endswith(SCRIPT_EXT) for s in segments for t in s.outputs) and any(
+    stored = any(_STORED.search(_SQUASH.sub("", " ".join(s.words))) for s in live)
+    if any(t.lower().endswith(SCRIPT_EXT) for s in segments for t in _files_written(s)) and any(
             orderish_text(" ".join(s.words)) for s in segments):
         raise Unparseable("주문이 든 스크립트 파일은 쓰지 않는다 — 주문은 명령으로 한 건씩 직접 실행")
     for seg in segments:
@@ -159,7 +170,16 @@ def _from_segments(segments: list[Segment]) -> list[Order]:
         order = _from_words(words)
         if order is not None:
             orders.append(order)
+        elif stored and _CONFIRM.search(" ".join(words)) and not words[0].lstrip("`").startswith("-"):  # 문서의 설명 줄
+            raise Unparseable("변수·함수·별칭에 담은 주문은 해석하지 않는다 — 주문 명령 전체를 한 줄로 직접 실행")
+    if orders and any(program(command_words(s.words)) in _SCHEDULERS for s in segments):
+        raise Unparseable("예약 실행(crontab·at)하는 주문은 횟수를 셀 수 없어 막는다")
     return orders
+
+
+def _files_written(seg: Segment) -> list[str]:
+    words = command_words(seg.words)
+    return seg.outputs + ([w for w in words[1:] if not w.startswith("-")] if program(words) == "tee" else [])
 
 
 def _mentions_order(words: list[str]) -> bool:

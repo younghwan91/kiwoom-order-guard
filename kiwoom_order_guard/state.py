@@ -96,7 +96,7 @@ class State:
                 state.by_code = {str(k): int(v) for k, v in (raw.get("by_code") or {}).items()}
             state.date = today
             recent = [Recent(str(r["key"]), float(r["at"])) for r in raw.get("recent") or []]
-        except (AttributeError, KeyError, TypeError, ValueError) as exc:
+        except (AttributeError, KeyError, OverflowError, TypeError, ValueError) as exc:
             raise StateError(f"상태 파일의 모양이 틀림({exc!r}) — 사람이 확인하고 지운다: {path}") from exc
         state.recent = [r for r in recent if abs(now - r.at) < MAX_WINDOW_SEC]
         return state

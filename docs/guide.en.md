@@ -83,7 +83,7 @@ Inspection on that path matters when using only the MCP server or kwcli without 
 This hook is a seatbelt, not a vault.
 
 - **Calls bypassing hooks.** The following are not seen:
-  - Running a script file (`bash o.sh`) — only writing orders into `.sh`, `.bash`, `.zsh`, `.py`, `.ps1`, `.bat` or `.cmd` files is blocked
+  - Running a script file (`bash o.sh`) — only writing orders into `.sh`, `.bash`, `.zsh`, `.py`, `.ps1`, `.bat` or `.cmd` files is blocked. For MCP shell tools only the `command`, `cmd` and `script` fields are read
   - Agent calling REST APIs directly from Python
   - Direct `POST` requests to the plugin runtime HTTP endpoint
   - Manual orders clicked by a human in the Trading Surface UI

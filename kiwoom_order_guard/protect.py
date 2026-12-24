@@ -15,7 +15,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from .config import config_dir, state_dir
-from .parse import SHELL_TOOLS
+from .parse import COMMAND_KEYS, SHELL_TOOLS
 from .shell import Segment, ShellSyntaxError, command_words, is_text_only, program, split, substitutes
 
 __all__ = ["EDIT_TOOLS", "edited_text", "touches_guard"]
@@ -30,11 +30,12 @@ _END = r"(?=$|[/\s'\"*;.)\]])"
 _PROTECTED = re.compile(
     rf"(?:^|[/\s'\"=])(?:\.config|\.local/state)/kiwoom-order-guard{_END}"
     rf"|appdata(?:/roaming|/local)?[%}}]?/kiwoom-order-guard{_END}"
-    rf"|kiwoom-order-guard/(?:config\.toml|stop|state){_END}"
     r"|\.claude/plugins/(?:cache|marketplaces)/[^/\s]*kiwoom-order-guard"
     r"|\.claude/plugins/installed_plugins\.json"
     r"|kiwoom-o[\w-]*\*"
 )
+# 폴더 이름만으로 짐작하는 모양. cwd 를 붙인 경로에는 쓰지 않는다(레포 폴더 안의 `make stop`)
+_LIKELY = re.compile(rf"kiwoom-order-guard/(?:config\.toml|stop|state){_END}")
 _HUMAN_ONLY = re.compile(r"\b(?:kog|kiwoom_order_guard\.cli)(?:\.exe)?[\s\"']+(?:resume|init)\b")
 _PLUGIN_OFF = re.compile(
     r"\bplugins?\s+(?:marketplace\s+)?(?:disable|uninstall|remove|rm)\b[^\n]*kiwoom-order-guard"
@@ -65,7 +66,6 @@ _CD = {"cd", "pushd", "set-location"}
 _HOME_VARS = re.compile(r"^(?:~(?=$|[/\\])|\$HOME\b|\$\{HOME\}|\$env:USERPROFILE\b|%USERPROFILE%)", re.IGNORECASE)
 _MCP_READ = re.compile(r"(?:^|_)(?:read|get|list|search|stat|info|tree|view|find)(?:_|$)")
 _PATH_KEY = re.compile(r"path|file|dir|source|dest|target|uri", re.IGNORECASE)
-_COMMAND_KEYS = {"command", "cmd", "script"}
 
 
 def touches_guard(event: dict) -> str | None:
@@ -130,7 +130,7 @@ def _real(path: str) -> str:
 def _is_protected(path: str, cwd: str, *, follow: bool = True) -> bool:
     absolute = _absolute(path, cwd)
     folded = _fold(absolute)
-    if _PROTECTED.search(_fold(path)) or _PROTECTED.search(folded):
+    if _LIKELY.search(_fold(path)) or _PROTECTED.search(_fold(path)) or _PROTECTED.search(folded):
         return True
     # 심볼릭 링크는 파일을 만지는 명령에서만 따라간다(긴 글의 단어마다 디스크를 보지 않게)
     places = {folded, _fold(_real(absolute))} if follow and posixpath.isabs(absolute) else {folded}
@@ -159,13 +159,17 @@ def _settings_with_guard(path: str, cwd: str) -> bool:
     return bool(_SETTINGS.search(_fold(path)) and _ENABLED.search(_read(_absolute(path, cwd))))
 
 
+def _loosens(body: str) -> bool:
+    return any(h in body.lower() for h in _HOOK_OFF) or bool(_ENTRY.search(body) and not _ENABLED.search(body))
+
+
 def _edit(path: str, tool_input: dict, cwd: str) -> str | None:
     if _is_protected(path, cwd):
         return _HUMAN
     if not _SETTINGS.search(_fold(path)):
         return None
     body = edited_text(tool_input)
-    if any(h in body.lower() for h in _HOOK_OFF) or (_ENTRY.search(body) and not _ENABLED.search(body)):
+    if _loosens(body):
         return _HUMAN
     before = _read(_absolute(path, cwd))
     if _ENABLED.search(before) and not _ENABLED.search(_after_edit(before, tool_input)):
@@ -196,7 +200,7 @@ def _shell(command: str, cwd: str, *, powershell: bool = False, depth: int = 0) 
             raise ShellSyntaxError("명령이 너무 깊게 겹침")
         segments = split(command, powershell=powershell)
     except ShellSyntaxError:
-        blunt = (_PROTECTED, _HUMAN_ONLY, _PLUGIN_OFF)
+        blunt = (_PROTECTED, _LIKELY, _HUMAN_ONLY, _PLUGIN_OFF)
         return _HUMAN if any(p.search(folded) for p in blunt) or "disableallhooks" in folded else None
     for seg in segments:
         words = command_words(seg.words)
@@ -236,7 +240,9 @@ def _segment(seg: Segment, words: list[str], command: str, cwd: str) -> str | No
         return _HUMAN
 
     reads = _reads_only(words) and not seg.feeds_shell
-    if reads:
+    if head == "kog":   # resume·init 은 위에서 막았다. stop 은 설정 폴더 안에서도 되어야 한다
+        written = []
+    elif reads:
         written = [w for w in words if substitutes(w)]
     elif head in _COPIERS and not any(_TARGET_FLAG.match(w) for w in words[1:]):
         written = [w for w in words[1:] if not w.startswith("-")][-1:]
@@ -249,6 +255,9 @@ def _segment(seg: Segment, words: list[str], command: str, cwd: str) -> str | No
     if head in _REMOVERS and any(_contains_guard(w, cwd) for w in words[1:] if not w.startswith("-")):
         return _HUMAN
     writes_settings = written if head in _WRITERS and not reads else seg.outputs
+    if any(_SETTINGS.search(_fold(w)) for w in writes_settings) and any(
+            h in command for h in (*_HOOK_OFF, "kiwoom-order-guard@", "enabledplugins")):
+        return _HUMAN
     if any(_settings_with_guard(w, cwd) for w in writes_settings):
         return _SETTINGS_BY_SHELL
     if _SETTINGS.search(text) and not (reads and head != "jq") and any(
@@ -273,12 +282,15 @@ def _strings(value: object, key: str = "") -> Iterator[tuple[str, str]]:
 def _mcp(action: str, tool_input: dict, cwd: str) -> str | None:
     """경로를 쓰는 필드와 명령 필드만 본다. 글 본문에 설정 경로가 나오는 것은 막지 않는다."""
     for key, value in _strings(tool_input):
-        if key.lower() in _COMMAND_KEYS:
+        if key.lower() in COMMAND_KEYS:
             if reason := _shell(value, cwd):
                 return reason
         elif _PATH_KEY.search(key) and not _MCP_READ.search(action):
             path = value.removeprefix("file://")
             if _is_protected(path, cwd):
+                return _HUMAN
+            body = "\n".join(v for _, v in _strings(tool_input))
+            if _SETTINGS.search(_fold(path)) and _loosens(body):
                 return _HUMAN
             if _settings_with_guard(path, cwd) and not _ENABLED.search(str(tool_input.get("content") or "")):
                 return _SETTINGS_BY_SHELL
