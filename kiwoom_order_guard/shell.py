@@ -15,6 +15,12 @@ __all__ = ["Segment", "ShellSyntaxError", "command_words", "is_text_only", "prog
 # 인자를 실행하지 않고 글자로만 다루는 명령 — 이걸로 시작하는 구간의 "orders buy" 는 주문이 아니다
 _TEXT_ONLY = {"grep", "egrep", "fgrep", "rg", "ag", "echo", "printf", "cat", "less", "more", "head", "tail",
               "wc", "git", "gh", "man", "ls", "diff"}
+# git·gh 는 인자를 명령으로 실행하는 형태가 있다(git -c alias.x='!…', rebase --exec, bisect run, gh alias)
+_GIT_TEXT = {"commit", "log", "diff", "grep", "show", "blame", "tag", "status", "notes", "add", "push", "fetch", "pull",
+             "branch", "switch", "checkout", "stash", "merge", "remote", "reset", "restore", "revert", "cherry-pick"}
+# 긴 플래그는 줄여 쓸 수 있고(--exe=), 짧은 플래그는 묶을 수 있다(-nO)
+_GIT_RUNS = re.compile(r"--(?:ex(?:e|=|$)|ext-|up(?:l|=|$)|rece|op)|-[A-Za-z]*O")
+_GH_TEXT = {"pr", "issue", "release", "repo", "run", "search", "api", "workflow", "gist", "label", "browse", "status"}
 # 파이프로 받은 글자를 실행하는 명령
 _SHELLS = r"sh|bash|zsh|dash|ksh|fish|pwsh|powershell|iex|invoke-expression|eval|source|xargs|parallel"
 _SHELL_RUNNER = re.compile(rf"^(?:{_SHELLS})$")
@@ -26,8 +32,10 @@ _REDIRECT = re.compile(r"<<<|<<-|<<|<>|<&|>>|>&|>\||[<>]")
 _OPERATOR = re.compile(r"&&|\|\||\|&|;;|[;&|()]")
 # 특별한 뜻이 없는 글자는 한꺼번에 읽는다(긴 명령에서 한 글자씩 붙이면 느리다)
 _PLAIN = re.compile(r"[^\s'\"\\`$#<>&;|(){}]+")
-# "$(cat <<'EOF' … EOF)" — 따옴표 친 heredoc 을 그대로 내보낼 뿐이다(Claude Code 가 커밋 메시지를 쓰는 형태)
-_LITERAL_CAT = re.compile(r"\$\(cat <<-?\s*(['\"])(\w+)\1\n(?:(?![ \t]*\2[ \t]*\n)[^\n]*\n)*\2\n?\s*\)")
+# "$(cat <<'EOF' … EOF)" — 따옴표 친 heredoc 을 그대로 내보낼 뿐이다(Claude Code 가 커밋 메시지를 쓰는 형태).
+# 이스케이프를 풀기 전의 원문에만 쓴다. 푼 뒤에는 `x\` 다음 줄의 끝 표시나 `\$(` 를 구별할 수 없다.
+_LITERAL_CAT = re.compile(r"\$\(cat <<'(\w+)'\n((?:(?![ \t]*\1[ \t]*\r?\n)[^\n]*\n)*)\1\n[ \t]*\)")
+_CAT_REPLACED = re.compile(r"\bfunction\s+cat\b|\bcat\s*=|\bPATH\+?=")
 _MAX_DEPTH = 40
 
 
@@ -39,6 +47,7 @@ class ShellSyntaxError(ValueError):
 class Segment:
     words: list[str] = field(default_factory=list)
     outputs: list[str] = field(default_factory=list)   # > 로 쓰는 파일
+    inputs: list[str] = field(default_factory=list)    # < 로 읽는 파일
     feeds_shell: bool = False                          # 출력이 파이프를 따라 셸로 들어간다
     feeds_runner: bool = False                         # 〃 셸이나 인터프리터로 들어간다
     # 아래는 split 안에서만 쓴다
@@ -57,6 +66,10 @@ class _Output(str):
     """출력 리다이렉션의 파일 이름."""
 
 
+class _Input(str):
+    """입력 리다이렉션의 파일 이름."""
+
+
 def command_words(words: list[str]) -> list[str]:
     """``LC_ALL=C grep``·``sudo grep``·``do grep`` 에서 실제 명령부터."""
     i = 0
@@ -71,17 +84,28 @@ def program(words: list[str]) -> str:
 
 
 def is_text_only(words: list[str]) -> bool:
-    return words[:2] == ["kog", "check"] or program(words) in _TEXT_ONLY
+    head = program(words)
+    if head == "git":
+        args = words[1:]
+        while args[:1] in (["--no-pager"], ["-C"]):
+            args = args[2 if args[0] == "-C" else 1:]
+        return bool(args) and args[0] in _GIT_TEXT and not any(_GIT_RUNS.match(a) for a in args)
+    if head == "gh":
+        return len(words) > 1 and words[1] in _GH_TEXT
+    return words[:2] == ["kog", "check"] or head in _TEXT_ONLY
 
 
 def split(command: str, *, powershell: bool = False) -> list[Segment]:
-    tokens = _Lexer(command, powershell).run()
+    tokens = _Lexer(command, powershell, trusts_cat=not _CAT_REPLACED.search(command)).run()
     segments = [Segment()]
     open_groups: list[int] = []
     for i, tok in enumerate(tokens):
         last = segments[-1]
         if isinstance(tok, _Output):
             last.outputs.append(tok)
+            continue
+        if isinstance(tok, _Input):
+            last.inputs.append(tok)
             continue
         if not isinstance(tok, _Op):
             last.words.append(tok)
@@ -102,13 +126,12 @@ def split(command: str, *, powershell: bool = False) -> list[Segment]:
                 segments[start].members = segments[start + 1:]
         segments.append(new)
     _trace_pipes(segments)
-    return [s for s in segments if s.words]
+    return [s for s in segments if s.words or s.outputs or s.inputs]
 
 
 def substitutes(word: str) -> bool:
     """글자만 다루는 명령의 인자라도 ``$( )``·백틱 안은 셸이 실행한다."""
-    word = _LITERAL_CAT.sub("", word)
-    return "$(" in word or "`" in word
+    return bool(re.search(r"\$\(|`|\$\{[\s|]", word))   # ${ cmd; } 는 bash 5.3
 
 
 def _pipe_sources(segments: list[Segment]) -> list[Segment]:
@@ -130,8 +153,10 @@ def _trace_pipes(segments: list[Segment]) -> None:
 
 
 class _Lexer:
-    def __init__(self, text: str, powershell: bool, *, depth: int = 0, expands: bool = False) -> None:
+    def __init__(self, text: str, powershell: bool, *, depth: int = 0, expands: bool = False,
+                 trusts_cat: bool = True) -> None:
         self.text = text
+        self.trusts_cat = trusts_cat      # cat 을 함수·별칭·PATH 로 바꿔 놓지 않았다
         self.depth = depth                # 겹친 따옴표·$( )·heredoc. 끝없이 겹치면 읽기를 그만둔다
         self.expands = expands            # heredoc 본문: 주석처럼 보여도 $( ) 는 실행된다
         self.ps = powershell
@@ -162,13 +187,13 @@ class _Lexer:
                 i = end
             elif ch == '"':
                 end = self._skip_double(i)
-                self._add(self._unescape(text[i + 1:end - 1]), quoted=True)
+                self._add(self._unescape(self._literal_cats(text[i + 1:end - 1])), quoted=True)
                 i = end
             elif text.startswith(("$(", "${"), i) or (ch == "`" and not self.ps):
                 end = self._skip_nested(i + 1) if ch == "$" else self._skip_backtick(i)
                 self._add(text[i:end])
                 i = end
-            elif ch in " \t\r":
+            elif ch in " \t" or (ch == "\r" and (self.ps or text[i + 1:i + 2] in ("\n", ""))):
                 self._flush()
                 i += 1
             elif ch == "\n":
@@ -182,6 +207,8 @@ class _Lexer:
                 if self.expands and re.search(r"\$\(|`", text[i:end]):
                     self.out += [text[i:end], _Op("\n")]
                 i = end
+            elif self.ps and text.startswith("<#", i):
+                raise ShellSyntaxError("블록 주석이 든 명령은 해석하지 않는다")
             elif ch in "<>" or text.startswith("&>", i):
                 i = self._redirected(i + (ch == "&"))
             elif self.ps and ch in "{}":
@@ -213,8 +240,7 @@ class _Lexer:
         elif redirect == "<<<":
             self.here_strings.append(word)
         elif redirect:
-            if ">" in redirect:
-                self.out.append(_Output(word))
+            self.out.append(_Output(word) if ">" in redirect else _Input(word))
         elif word in ("{", "}") and not quoted:
             self.out.append(_Op(word))
         else:
@@ -269,10 +295,35 @@ class _Lexer:
         if self.depth >= _MAX_DEPTH:
             raise ShellSyntaxError("명령이 너무 깊게 겹침")
         try:
-            self.out += _Lexer(body, self.ps, depth=self.depth + 1, expands=expands).run()
+            self.out += _Lexer(body, self.ps, depth=self.depth + 1, expands=expands,
+                               trusts_cat=self.trusts_cat).run()
         except ShellSyntaxError:
             self.out.append(body)  # 셸 문법이 아닌 글(don't …) — 통째로 한 단어. 주문이 들었는지는 호출부가 본다
         self.out.append(_Op("\n"))
+
+    def _literal_cats(self, body: str) -> str:
+        """큰따옴표 안의 ``$(cat <<'EOF' … )`` 를 셸이 펼치지 않는 글로 바꾼다. 글 자체는 남겨 호출부가 본다."""
+        if self.ps or not self.trusts_cat or "$(cat <<'" not in body:
+            return body
+        out, i = [], 0
+        while i < len(body):
+            if body[i] == "\\":
+                out.append(body[i:i + 2])
+                i += 2
+            elif m := _LITERAL_CAT.match(body, i):
+                out.append(re.sub(r"[$`\\]", "'", m.group(2)))
+                i = m.end()
+            elif body.startswith(("$(", "${"), i):
+                end = self._nested_end(body, i)
+                out.append(body[i:end])
+                i = end
+            else:
+                out.append(body[i])
+                i += 1
+        return "".join(out)
+
+    def _nested_end(self, body: str, i: int) -> int:
+        return _Lexer(body, self.ps, depth=self.depth, trusts_cat=self.trusts_cat)._skip_nested(i + 1)
 
     def _unescape(self, body: str) -> str:
         if self.ps:
@@ -314,6 +365,9 @@ class _Lexer:
         self.depth += 1
         if self.depth > _MAX_DEPTH:
             raise ShellSyntaxError("명령이 너무 깊게 겹침")
+        if self.trusts_cat and not self.ps and (m := _LITERAL_CAT.match(self.text, i - 1)):
+            self.depth -= 1
+            return m.end()   # 본문의 따옴표(don't)는 짝을 맞추지 않는다
         level = 0
         while i < len(self.text):
             ch = self.text[i]

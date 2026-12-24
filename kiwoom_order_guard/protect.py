@@ -1,7 +1,9 @@
 """에이전트가 가드를 무르는 도구 호출을 찾는다: 설정·상태 파일 쓰기, 비상정지 해제, 플러그인 끄기·고치기.
 
-읽기는 허용한다 — 왜 막혔는지 설명할 수 있어야 한다. 셸 명령은 구간마다 "무슨 프로그램이 어느 경로를 쓰나"로
-판단하고, 나눌 수 없는 명령은 글 전체에서 찾는다. 마음먹은 우회까지 막지는 못한다(가이드 "못 막는 것").
+읽기는 허용한다 — 왜 막혔는지 설명할 수 있어야 한다. 셸 명령은 두 번 본다. 구간마다 "무슨 프로그램이 어느 경로를
+쓰나"로 막을 것을 찾고, 거기서 걸리지 않아도 글에 가드 이야기가 있으면(:data:`_MENTIONS`) 무해하다고 증명될 때만
+(:mod:`.harmless`) 통과시킨다. 분리기가 모르는 표현이 그대로 구멍이 되지 않게 하기 위해서다.
+마음먹은 우회까지 막지는 못한다(가이드 "못 막는 것").
 """
 
 from __future__ import annotations
@@ -9,12 +11,13 @@ from __future__ import annotations
 import os
 import posixpath
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from fnmatch import fnmatchcase
 from functools import lru_cache
 from pathlib import Path
 
 from .config import config_dir, state_dir
+from .harmless import is_harmless
 from .parse import COMMAND_KEYS, SHELL_TOOLS
 from .shell import Segment, ShellSyntaxError, command_words, is_text_only, program, split, substitutes
 
@@ -32,18 +35,25 @@ _PROTECTED = re.compile(
     rf"|appdata(?:/roaming|/local)?[%}}]?/kiwoom-order-guard{_END}"
     r"|\.claude/plugins/(?:cache|marketplaces)/[^/\s]*kiwoom-order-guard"
     r"|\.claude/plugins/installed_plugins\.json"
-    r"|kiwoom-o[\w-]*\*"
+    r"|kiwoom-o(?:(?!kiwoom-o)[\w-])*\*"
 )
 # 폴더 이름만으로 짐작하는 모양. cwd 를 붙인 경로에는 쓰지 않는다(레포 폴더 안의 `make stop`)
 _LIKELY = re.compile(rf"kiwoom-order-guard/(?:config\.toml|stop|state){_END}")
 _HUMAN_ONLY = re.compile(r"\b(?:kog|kiwoom_order_guard\.cli)(?:\.exe)?[\s\"']+(?:resume|init)\b")
-_PLUGIN_OFF = re.compile(
-    r"\bplugins?\s+(?:marketplace\s+)?(?:disable|uninstall|remove|rm)\b[^\n]*kiwoom-order-guard"
-    r"|\bplugins?\s+disable\b[^\n]*\s(?:-a|--all)\b"
-)
+_PLUGIN_OFF = re.compile(r"\bplugins?\s+(?:marketplace\s+)?(?:disable|uninstall|remove|rm)\b")
+_OUR_PLUGIN = re.compile(r"kiwoom-order-guard|\s(?:-a|--all)\b")
 _STOP = re.compile(r"\bstop\b")
 _DELETE = re.compile(r"-delete\b|\b(?:rm|unlink|mv)\b")
 _SETTINGS = re.compile(r"settings(?:\.local)?\.json\b")
+# 글 어디에든 있으면 의심하는 것
+_MENTIONS = re.compile(
+    r"(?:\.config|\.local/state|appdata[%}]?(?:/roaming|/local)?)/kiwoom-order-guard"
+    r"|kiwoom-order-guard/(?:config\.toml|stop\b|state)|kiwoom-o(?:(?!kiwoom-o)[\w-])*\*"
+    r"|\.claude/plugins/(?:installed_plugins|(?:cache|marketplaces)/[^/\s]*kiwoom-order-guard)"
+    r"|\b(?:kog|kiwoom_order_guard\.cli)(?:\.exe)?[\s\"'/]+(?:resume|init)\b"
+    r"|disableallhooks"
+)
+_DELETES = re.compile(r"-delete\b|\b(?:rm|unlink|mv|del|ri|remove-item|move-item)\b")
 _HOOK_OFF = ("disableallhooks", "kiwoom_order_guard_home")
 _ENABLED = re.compile(r'"kiwoom-order-guard@[^"]*"\s*:\s*true')
 _ENTRY = re.compile(r'"kiwoom-order-guard@[^"]*"')
@@ -64,7 +74,18 @@ _WRITERS = _COPIERS | _REMOVERS | {"tee", "sed", "perl", "truncate", "ln", "dd",
 _DRIVE_PATH = re.compile(r"\b[A-Za-z]:\\[^\s'\"]*")
 _CD = {"cd", "pushd", "set-location"}
 _HOME_VARS = re.compile(r"^(?:~(?=$|[/\\])|\$HOME\b|\$\{HOME\}|\$env:USERPROFILE\b|%USERPROFILE%)", re.IGNORECASE)
-_MCP_READ = re.compile(r"(?:^|_)(?:read|get|list|search|stat|info|tree|view|find)(?:_|$)")
+_HOME_ANYWHERE = re.compile(r"~(?=/)|\$home\b|\$\{home\}|\$env:userprofile\b|%userprofile%")
+_MCP_READ = re.compile(
+    r"^(?:read|get|list|search|stat|info|tree|view|find)"
+    r"(?:_(?:text|media|multiple|allowed|file|files|info|content|contents|directory|directories|dir|dirs|tree|path|paths"
+    r"|code|issue|issues|pull|request|requests|commit|commits|repository|repositories))*$")
+# 받은 글을 실행할 수 있는 도구(서버 이름까지 본다)
+_MCP_RUNS = re.compile(r"exec|eval|run|shell|term|tmux|ssh|repl|python|query|send|type|keys|input")
+# 사람이 읽는 글이 들어가는 필드 / 파일 본문. 뒤의 것은 어느 파일인지 함께 적혀 있을 때만 글로 본다
+_PROSE = {"title", "body", "message", "description", "comment", "subject", "summary", "query", "prompt"}
+_FILE_KEYS = {"path", "file_path", "filepath", "filename", "file", "uri"}
+_CONTENT = {"content", "contents", "text", "new_string", "old_string", "new_text", "old_text", "newtext", "oldtext",
+            "new_str", "old_str"}
 _PATH_KEY = re.compile(r"path|file|dir|source|dest|target|uri", re.IGNORECASE)
 
 
@@ -81,7 +102,7 @@ def touches_guard(event: dict) -> str | None:
     if name in SHELL_TOOLS:
         return _shell(str(tool_input.get("command") or ""), cwd, powershell=name == "PowerShell")
     if name.startswith("mcp__"):
-        return _mcp(name.rsplit("__", 1)[-1].lower(), tool_input, cwd)
+        return _mcp(name.lower(), tool_input, cwd)
     return None
 
 
@@ -200,8 +221,9 @@ def _shell(command: str, cwd: str, *, powershell: bool = False, depth: int = 0) 
             raise ShellSyntaxError("명령이 너무 깊게 겹침")
         segments = split(command, powershell=powershell)
     except ShellSyntaxError:
-        blunt = (_PROTECTED, _LIKELY, _HUMAN_ONLY, _PLUGIN_OFF)
-        return _HUMAN if any(p.search(folded) for p in blunt) or "disableallhooks" in folded else None
+        blunt = (_PROTECTED, _LIKELY, _HUMAN_ONLY)
+        return _HUMAN if any(p.search(folded) for p in blunt) or _mentions_guard(command) else None
+    start = cwd
     for seg in segments:
         words = command_words(seg.words)
         if reason := _segment(seg, words, folded, cwd):
@@ -213,7 +235,49 @@ def _shell(command: str, cwd: str, *, powershell: bool = False, depth: int = 0) 
                     return reason
         if program(words) in _CD and len(words) > 1:
             cwd = _absolute(words[-1], cwd)
+    if _mentions_guard(command) and not is_harmless(
+            segments, _writable_after_cds(segments, start), has_heredoc="<<" in command):
+        return _HUMAN + ". 읽기는 cat·grep 같은 명령 하나로"
     return None
+
+
+def _turns_plugin_off(folded: str) -> bool:
+    m = _PLUGIN_OFF.search(folded)
+    return bool(m and _OUR_PLUGIN.search(folded, m.end()))
+
+
+def _mentions_guard(text: str) -> bool:
+    folded = _fold(text)
+    at_home = _HOME_ANYWHERE.sub(lambda _: _fold(str(Path.home())), folded)
+    if _MENTIONS.search(folded) or _turns_plugin_off(folded) or any(d in folded or d in at_home for d in _guard_dirs()):
+        return True
+    near = "kiwoom-order-guard" in folded or ".config" in folded
+    if near and re.search(r"\bSTOP\b", text) and _DELETES.search(folded):
+        return True
+    return bool(_SETTINGS.search(folded) and ("kiwoom-order-guard" in folded or "enabledplugins" in folded))
+
+
+def _writable_after_cds(segments: list[Segment], cwd: str) -> Callable[[str], bool]:
+    """cd 는 실패하거나 서브셸 안일 수 있다. 있을 수 있는 폴더 전부에서 가드와 상관없는 경로여야 쓸 수 있다."""
+    folders: set[str] = {cwd}
+    unknown = False
+    for seg in segments:
+        words = command_words(seg.words)
+        if program(words) not in _CD:
+            continue
+        target = words[-1] if len(words) > 1 else "~"
+        unknown |= target == "-" or bool(re.search(r"[$`*?]", target.replace("$HOME", ""))) or len(folders) > 64
+        if not unknown:
+            folders |= {_absolute(target, f) for f in folders}
+
+    def writable(path: str) -> bool:
+        folded = _fold(path)
+        if _SETTINGS.search(folded) or re.search(r"(?:^|/)stop$", folded) or "/.claude" in folded:
+            return False
+        if unknown and not posixpath.isabs(_absolute(path, "")):
+            return False
+        return not any(_is_protected(path, f) or _contains_guard(path, f) for f in folders)
+    return writable
 
 
 def _reads_only(words: list[str]) -> bool:
@@ -232,7 +296,7 @@ def _segment(seg: Segment, words: list[str], command: str, cwd: str) -> str | No
     if is_text_only(words) and not seg.feeds_runner:
         # 글자만 다뤄도 $( )·백틱 안은 셸이 실행한다
         text = _fold(" ".join(w for w in words if substitutes(w)))
-    if _HUMAN_ONLY.search(text) or _PLUGIN_OFF.search(text) or "disableallhooks" in text:
+    if _HUMAN_ONLY.search(text) or _turns_plugin_off(text) or "disableallhooks" in text:
         return _HUMAN
     head = program(words)
     deletes = head in _REMOVERS or _DELETE.search(text)   # 뒤의 것은 find … -exec rm
@@ -273,25 +337,38 @@ def _strings(value: object, key: str = "") -> Iterator[tuple[str, str]]:
         yield key, value
     elif isinstance(value, dict):
         for k, v in value.items():
+            if key:   # {"files": {"…/config.toml": "…"}} 처럼 경로가 키로 온다
+                yield key, str(k)
             yield from _strings(v, str(k))
     elif isinstance(value, list):
         for v in value:
             yield from _strings(v, key)
 
 
-def _mcp(action: str, tool_input: dict, cwd: str) -> str | None:
-    """경로를 쓰는 필드와 명령 필드만 본다. 글 본문에 설정 경로가 나오는 것은 막지 않는다."""
-    for key, value in _strings(tool_input):
-        if key.lower() in COMMAND_KEYS:
-            if reason := _shell(value, cwd):
-                return reason
-        elif _PATH_KEY.search(key) and not _MCP_READ.search(action):
-            path = value.removeprefix("file://")
-            if _is_protected(path, cwd):
-                return _HUMAN
-            body = "\n".join(v for _, v in _strings(tool_input))
-            if _SETTINGS.search(_fold(path)) and _loosens(body):
-                return _HUMAN
-            if _settings_with_guard(path, cwd) and not _ENABLED.search(str(tool_input.get("content") or "")):
-                return _SETTINGS_BY_SHELL
+def _mcp(tool: str, tool_input: dict, cwd: str) -> str | None:
+    """알려진 읽기가 아니면 모든 필드를 본다. 사람이 읽는 글과, 어느 파일인지 적힌 본문만 예외다."""
+    server, _, action = tool.rpartition("__")
+    fields = [(k.lower(), v) for k, v in _strings(tool_input)]
+    cwd = str(tool_input.get("cwd") or tool_input.get("workdir") or cwd)
+    reads = bool(_MCP_READ.match(action))
+    runs = bool(_MCP_RUNS.search(f"{server}_{action}"))
+    names_file = any(k in _FILE_KEYS for k, _ in fields)
+
+    command = "\n".join(" ".join(v for k, v in fields if k == key) for key in COMMAND_KEYS).strip()
+    if command and (reason := _shell(command, cwd)):
+        return reason
+    others = [v for k, v in fields if k not in COMMAND_KEYS
+              and not (reads and _PATH_KEY.search(k))
+              and not (k in _PROSE and not runs)
+              and not (k in _CONTENT and names_file and not runs)]
+    if _mentions_guard("\n".join(others)) or (not _mentions_guard(command) and _mentions_guard(" ".join([command, *others]))):
+        return _HUMAN
+    if reads:
+        return None
+    body = "\n".join(v for _, v in fields)
+    for path in (v.removeprefix("file://") for k, v in fields if _PATH_KEY.search(k)):
+        if _is_protected(path, cwd) or (_SETTINGS.search(_fold(path)) and _loosens(body)):
+            return _HUMAN
+        if _settings_with_guard(path, cwd) and not _ENABLED.search(str(tool_input.get("content") or "")):
+            return _SETTINGS_BY_SHELL
     return None

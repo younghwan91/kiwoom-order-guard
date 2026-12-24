@@ -17,7 +17,7 @@ from pathlib import Path
 
 from .parse import is_stock_code
 
-__all__ = ["DEFAULT_TOML", "INIT_MARKER", "MAX_WINDOW_SEC", "Config", "config_dir", "load_config", "state_dir"]
+__all__ = ["DEFAULT_TOML", "INIT_MARKER", "MAX_WINDOW_SEC", "Config", "config_dir", "load_config", "readable_part", "state_dir"]
 
 INIT_MARKER = "initialized"
 MAX_WINDOW_SEC = 86_400  # 반복 차단 시간의 최댓값이자 최근 매수를 보관하는 기간(:mod:`.state`)
@@ -122,6 +122,27 @@ def _coerce(name: str, value: object, default: object, path: Path) -> object:
             raise bad("0 이상의 숫자로 적는다(따옴표·쉼표 없이)")
         return float(value)
     raise TypeError(name)  # Config 에 새 형식의 필드를 더했을 때만
+
+
+def readable_part(path: Path | None = None) -> Config:
+    """:func:`load_config` 가 실패한 파일에서 읽을 수 있는 항목만. 오타 하나로 사람이 건 매도 규칙까지 사라지지 않게."""
+    path = path or config_dir() / "config.toml"
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return Config()
+    default, kept = Config(), {}
+    for f in fields(Config):
+        value = data.get(f.name)
+        if f.name == "blocklist" and isinstance(value, list):
+            value = [v for v in value if isinstance(v, str | int) and not isinstance(v, bool)
+                     and is_stock_code(str(v).strip().upper())]
+        try:
+            if value is not None:
+                kept[f.name] = _coerce(f.name, value, getattr(default, f.name), path)
+        except ValueError:
+            continue
+    return Config(**kept)
 
 
 def load_config(path: Path | None = None) -> Config:

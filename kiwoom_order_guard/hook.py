@@ -19,7 +19,7 @@ import sys
 import time
 
 from . import parse
-from .config import config_dir, load_config, state_dir
+from .config import config_dir, load_config, readable_part, state_dir
 from .protect import EDIT_TOOLS, edited_text, touches_guard
 from .rules import counts_toward_limits, evaluate, order_key
 from .state import State, StateError, is_stopped, locked, writable
@@ -64,9 +64,11 @@ def decide(event: dict, *, now: float | None = None) -> list[str]:
     try:
         config = load_config()
     except (OSError, ValueError) as exc:
-        # 설정을 못 읽어도 취소·매도(위험을 줄이는 쪽)는 막지 않는다. 이때 차단 목록은 적용되지 않는다.
+        # 설정을 못 읽어도 취소·매도(위험을 줄이는 쪽)는 막지 않는다. 읽히는 항목(차단 목록 등)만 적용한다.
         if all(_risk_reducing(o) for o in orders):
-            return []
+            rules = readable_part()
+            return [r for o in orders for r in evaluate(o, rules, now=now, stopped=False, orders_today=0,
+                                                        orders_by_code={}, recent=[])]
         return [f"설정을 읽지 못해 매수·정정을 막는다 — {exc}"]
     if buys and not writable(state_dir()):
         return [f"상태 폴더({state_dir()})에 쓸 수 없어 횟수 제한을 지킬 수 없다 — 매수를 막는다"]
