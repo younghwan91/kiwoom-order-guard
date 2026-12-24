@@ -10,7 +10,17 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-__all__ = ["Segment", "ShellSyntaxError", "split"]
+__all__ = ["Segment", "ShellSyntaxError", "command_words", "feeds_runner", "is_text_only", "program", "split"]
+
+# 인자를 실행하지 않고 글자로만 다루는 명령 — 이걸로 시작하는 구간의 "orders buy" 는 주문이 아니다
+_TEXT_ONLY = {"grep", "egrep", "fgrep", "rg", "ag", "echo", "printf", "cat", "less", "more", "head", "tail",
+              "wc", "git", "gh", "man", "ls", "diff"}
+# 파이프로 받은 글자를 실행하는 명령
+_SHELLS = r"sh|bash|zsh|dash|ksh|fish|pwsh|powershell|iex|invoke-expression|eval|source|xargs|parallel"
+_SHELL_RUNNER = re.compile(rf"^(?:{_SHELLS})$")
+_ANY_RUNNER = re.compile(rf"^(?:{_SHELLS}|python[\d.]*|perl|ruby|node|ssh|at|batch)$")
+_ASSIGNMENT = re.compile(r"^\w+\+?=")
+_PREFIXES = {"then", "do", "else", "elif", "if", "!", "time", "sudo", "env", "command", "nohup", "exec"}
 
 _REDIRECT = re.compile(r"<<<|<<-|<<|<>|<&|>>|>&|>\||[<>]")
 _OPERATOR = re.compile(r"&&|\|\||\|&|;;|[;&|()]")
@@ -34,6 +44,34 @@ class _Op(str):
 
 class _Output(str):
     """출력 리다이렉션의 파일 이름."""
+
+
+def command_words(words: list[str]) -> list[str]:
+    """``LC_ALL=C grep``·``sudo grep``·``do grep`` 에서 실제 명령부터."""
+    i = 0
+    while i < len(words) and (_ASSIGNMENT.match(words[i]) or words[i] in _PREFIXES):
+        i += 1
+    return words[i:]
+
+
+def program(words: list[str]) -> str:
+    """실행 파일 이름(경로·.exe 를 떼고 소문자로)."""
+    return re.split(r"[/\\]", words[0])[-1].lower().removesuffix(".exe") if words else ""
+
+
+def is_text_only(words: list[str]) -> bool:
+    return words[:2] == ["kog", "check"] or program(words) in _TEXT_ONLY
+
+
+def feeds_runner(segments: list[Segment], start: int, *, shells_only: bool = False) -> bool:
+    """이 구간의 출력이 파이프를 따라 셸(또는 인터프리터)로 들어가나."""
+    runner = _SHELL_RUNNER if shells_only else _ANY_RUNNER
+    for seg in segments[start + 1:]:
+        if not seg.piped:
+            return False
+        if runner.match(program(command_words(seg.words))):
+            return True
+    return False
 
 
 def split(command: str, *, powershell: bool = False) -> list[Segment]:

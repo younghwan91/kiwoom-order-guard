@@ -23,7 +23,7 @@ import math
 import re
 from dataclasses import dataclass
 
-from .shell import Segment, ShellSyntaxError, split
+from .shell import Segment, ShellSyntaxError, command_words, feeds_runner, is_text_only, program, split
 
 __all__ = ["SCRIPT_EXT", "SHELL_TOOLS", "Order", "Unparseable", "is_stock_code", "looks_like_order", "orderish_text", "orders_from_event"]
 
@@ -49,15 +49,6 @@ _SQUASH = re.compile(r"[\"'\\]")
 _LOOP_HEADS = {"for", "while", "until", "select", "function", "repeat", "foreach"}
 _LOOP_ANY = {"xargs", "parallel", "watch", "-exec", "-execdir", "-ok", "foreach-object"}
 _MCP_SUBMIT = re.compile(r"^mcp__.+__kiwoom_order_submit$")
-# 인자를 실행하지 않고 글자로만 다루는 명령 — 이걸로 시작하는 구간의 "orders buy" 는 주문이 아니다
-_TEXT_ONLY = {"grep", "egrep", "fgrep", "rg", "ag", "echo", "printf", "cat", "less", "more", "head", "tail",
-              "wc", "git", "gh", "man", "ls", "diff"}
-# 파이프로 받은 글자를 실행하는 명령
-_RUNNERS = re.compile(r"^(?:sh|bash|zsh|dash|ksh|fish|python[\d.]*|perl|ruby|node|pwsh|powershell|iex|invoke-expression"
-                      r"|eval|source|xargs|parallel|ssh|at|batch)$")
-_ASSIGNMENT = re.compile(r"^\w+\+?=")
-_PREFIXES = {"then", "do", "else", "elif", "if", "!", "time", "sudo", "env", "command", "nohup", "exec"}
-
 # kwcli 1.0.3 api_commands.csv 에서 safety_policy=order_write 인 명령 전부.
 _WRITE_ORDERS = {
     "buy", "sell", "modify", "cancel",
@@ -138,42 +129,15 @@ def _joined(event: dict) -> str:
     return _PS_ESCAPE.sub("", command) if event.get("tool_name") == "PowerShell" else command
 
 
-def _name(word: str) -> str:
-    return re.split(r"[/\\]", word)[-1].lower().removesuffix(".exe")
-
-
-def _strip_prefix(words: list[str]) -> list[str]:
-    """``LC_ALL=C grep``·``sudo grep``·``do grep`` 에서 실제 명령부터."""
-    i = 0
-    while i < len(words) and (_ASSIGNMENT.match(words[i]) or words[i] in _PREFIXES):
-        i += 1
-    return words[i:]
-
-
-def _is_text_only(words: list[str]) -> bool:
-    return bool(words) and (words[:2] == ["kog", "check"] or _name(words[0]) in _TEXT_ONLY)
-
-
-def _feeds_runner(segments: list[Segment], start: int) -> bool:
-    """이 구간의 출력이 파이프를 따라 셸·인터프리터로 들어가나."""
-    for seg in segments[start + 1:]:
-        if not seg.piped:
-            return False
-        words = _strip_prefix(seg.words)
-        if words and _RUNNERS.match(_name(words[0])):
-            return True
-    return False
-
-
 def _from_segments(segments: list[Segment]) -> list[Order]:
     orders: list[Order] = []
-    live = [s for s in segments if not _is_text_only(_strip_prefix(s.words))]
+    live = [s for s in segments if not is_text_only(command_words(s.words))]
     if any(orderish_text(" ".join(s.words)) for s in segments) and any(
             t.lower().endswith(SCRIPT_EXT) for s in segments for t in s.outputs):
         raise Unparseable("주문이 든 스크립트 파일은 쓰지 않는다 — 주문은 명령으로 한 건씩 직접 실행")
     for i, seg in enumerate(segments):
-        words = _strip_prefix(seg.words)
-        text_only = _is_text_only(words)
+        words = command_words(seg.words)
+        text_only = is_text_only(words)
         # kog check 와 글자만 다루는 명령(grep·echo·git…)은 인자를 실행하지 않는다 — 단 $( )·백틱은 셸이 실행한다
         for tok in seg.words:
             runs = "$(" in tok or "`" in tok
@@ -181,7 +145,7 @@ def _from_segments(segments: list[Segment]) -> list[Order]:
                 raise Unparseable("따옴표·bash -c·$( ) 로 감싼 주문 명령은 해석하지 않는다 — 주문 명령을 그대로 실행")
         if text_only:
             # 인자를 그대로 내보내는 것은 echo·printf 뿐이다(grep 의 인자는 검색어)
-            if _name(words[0]) in ("echo", "printf") and orderish_text(" ".join(words)) and _feeds_runner(segments, i):
+            if program(words) in ("echo", "printf") and orderish_text(" ".join(words)) and feeds_runner(segments, i):
                 raise Unparseable("셸로 넘기는 주문 글은 해석하지 않는다 — 주문 명령을 그대로 실행")
             continue
         repeats = bool(words) and (words[0].lower() in _LOOP_HEADS or words[0] == "%"

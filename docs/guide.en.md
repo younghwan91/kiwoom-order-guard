@@ -92,8 +92,9 @@ This hook is a seatbelt, not a vault.
   The official plugin behaves the same way.
 - **Orders sent at the same moment.** Counts and repeats are recorded after execution. Buys sent simultaneously by two sessions or subagents
   do not see each other, and an order interrupted with Esc is not recorded.
-- **Cannot guarantee prevention of guard tampering.** Access to config/state directories, `kog resume`, disabling the plugin, and `disableAllHooks` are blocked,
+- **Cannot guarantee prevention of guard tampering.** Writing or deleting the config/state directories or the installed plugin copy, `kog resume`, disabling the plugin, and `disableAllHooks` are blocked,
   but string matching can be worked around by a determined agent. Account-level limits remain the true last line of defense.
+  Reading is allowed. A `settings.json` that enables this plugin can only be changed with the Edit and Write tools, not from the shell.
 - **No market-price checks.** Previous close, price-limit bands, and deviation from current price are not in v0.1;
   they will not be added until quote response fields are verified against the live server.
 - **No risky-disclosure filtering.** Blocking halted, managed, or same-day rights-offering/CB-disclosure stocks is planned for the next release.

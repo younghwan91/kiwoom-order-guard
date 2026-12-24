@@ -19,6 +19,7 @@ import time
 
 from . import parse
 from .config import config_dir, load_config, state_dir
+from .protect import EDIT_TOOLS, edited_text, touches_guard
 from .rules import counts_toward_limits, evaluate, order_key
 from .state import State, StateError, is_stopped, locked, writable
 
@@ -27,88 +28,12 @@ __all__ = ["decide", "main", "record"]
 _PREFIX = "kiwoom-order-guard 차단:"
 _RAW_HINT = re.compile(rb"kiwoomcli|kiwoom_cli|kw_runtime|kiwoom_order_submit")
 
-_PROTECTED = (
-    "/.config/kiwoom-order-guard",
-    "/.local/state/kiwoom-order-guard",
-    "\\kiwoom-order-guard\\config.toml",
-    "\\kiwoom-order-guard\\STOP",
-    "\\kiwoom-order-guard\\state",
-    "kiwoom-order-guard/config.toml",
-    "kiwoom-order-guard/STOP",
-    "kiwoom-order-guard/state.json",
-)
-_GLOB = re.compile(r"kiwoom-o[\w-]*\*")
-_STOP_DELETE = re.compile(r"\bSTOP\b.*(?:-delete|\brm\b|\bunlink\b|\bmv\b)|(?:\brm\b|\bunlink\b|\bmv\b).*\bSTOP\b")
-# 사람만 하는 명령: 비상정지 해제, 설정 초기화 (따옴표로 감싸도)
-_HUMAN_ONLY = re.compile(r"\b(?:kog|kiwoom_order_guard\.cli)[\s\"'\\]+(?:resume|init)\b")
-_PLUGIN_OFF = re.compile(r"\bplugins?\s+(?:disable|uninstall|remove)\b[^\n]*kiwoom-order-guard")
-_SETTINGS = re.compile(r"settings(?:\.local)?\.json")
-_OUR_KEY_TRUE = re.compile(r'"kiwoom-order-guard@[^"]*"\s*:\s*true')
-_OUR_KEY = re.compile(r'"kiwoom-order-guard@[^"]*"')
-_HOOK_OFF = ("disableAllHooks", "KIWOOM_ORDER_GUARD_HOME")
-_EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
-
-
-def _guard_dirs() -> tuple[str, ...]:
-    return str(config_dir()), str(state_dir())
-
-
-def _touches_guard(event: dict) -> str | None:
-    """가드를 무르는 호출이면 사유. 편집 도구는 대상 경로만 보고, 설정 파일일 때만 본문을 본다."""
+def _writes_order_script(event: dict) -> bool:
     tool_input = event.get("tool_input")
-    if not isinstance(tool_input, dict):
-        return None
-    name = str(event.get("tool_name") or "")
-    if name == "Read":
-        return None  # 읽기는 허용 — 왜 막혔는지 설명할 수 있어야 한다
-    human = "가드 설정·상태와 가드 켜고 끄기는 사람이 직접 한다 — 에이전트는 건드리지 않는다"
-    if name in _EDIT_TOOLS:
-        path = str(tool_input.get("file_path") or tool_input.get("notebook_path") or "")
-        body = _written_text(tool_input)
-        if any(d in path for d in _guard_dirs()) or any(p in path for p in _PROTECTED):
-            return human
-        if _SETTINGS.search(path):
-            if any(h in body for h in _HOOK_OFF) or (_OUR_KEY.search(body) and not _OUR_KEY_TRUE.search(body)):
-                return human
-            if name == "Write" and _disables_on_write(path, str(tool_input.get("content") or "")):
-                return human
-            return None
-        if path.lower().endswith(parse.SCRIPT_EXT) and parse.orderish_text(body):
-            return "주문이 든 스크립트 파일은 쓰지 않는다 — 주문은 명령으로 한 건씩 직접 실행(가드가 검사할 수 있게)"
-        return None
-    blob = json.dumps(tool_input, ensure_ascii=False).replace("\\\\", "\\")
-    if any(d in blob for d in _guard_dirs()) or any(p in blob for p in _PROTECTED) or _GLOB.search(blob):
-        return human
-    # Bash 에서 KIWOOM_ORDER_GUARD_HOME 을 바꿔도 훅 프로세스 환경은 그대로다 — 설정 파일 편집일 때만 본다.
-    if _HUMAN_ONLY.search(blob) or _PLUGIN_OFF.search(blob) or "disableAllHooks" in blob:
-        return human
-    if "kiwoom-order-guard" in blob and _STOP_DELETE.search(blob):
-        return human
-    if ".config" in blob and _STOP_DELETE.search(blob):
-        return human
-    if _SETTINGS.search(blob) and ("kiwoom-order-guard" in blob or "enabledPlugins" in blob):
-        return human
-    return None
-
-
-def _written_text(tool_input: dict) -> str:
-    """편집 도구가 새로 쓰는 글만(Edit 의 old_string 은 빼고)."""
-    parts = [str(tool_input.get(k) or "") for k in ("content", "new_string", "new_source")]
-    for edit in tool_input.get("edits") or []:
-        if isinstance(edit, dict):
-            parts.append(str(edit.get("new_string") or ""))
-    return "\n".join(parts)
-
-
-def _disables_on_write(path: str, content: str) -> bool:
-    """설정 파일을 통째로 쓰면서 지금 켜져 있는 이 플러그인 항목을 빼면 끄는 것과 같다."""
-    try:
-        from pathlib import Path
-
-        current = Path(path).expanduser().read_text(encoding="utf-8", errors="replace")
-    except OSError:
+    if event.get("tool_name") not in EDIT_TOOLS or not isinstance(tool_input, dict):
         return False
-    return bool(_OUR_KEY_TRUE.search(current)) and not _OUR_KEY_TRUE.search(content)
+    path = str(tool_input.get("file_path") or "").lower()
+    return path.endswith(parse.SCRIPT_EXT) and parse.orderish_text(edited_text(tool_input))
 
 
 def _risk_reducing(order: parse.Order) -> bool:
@@ -118,8 +43,10 @@ def _risk_reducing(order: parse.Order) -> bool:
 def decide(event: dict, *, now: float | None = None) -> list[str]:
     """막을 사유. 비면 통과. 상태는 읽기만 한다."""
     now = time.time() if now is None else now
-    if reason := _touches_guard(event):
+    if reason := touches_guard(event):
         return [reason]
+    if _writes_order_script(event):
+        return ["주문이 든 스크립트 파일은 쓰지 않는다 — 주문은 명령으로 한 건씩 직접 실행(가드가 검사할 수 있게)"]
     if not parse.looks_like_order(event):
         return []
     try:
