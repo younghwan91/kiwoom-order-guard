@@ -62,7 +62,7 @@ _GOLD_CODE = re.compile(r"^M0402\d{4}$")  # kwcli 금 현물 코드(M04020000·M
 _TICKER = re.compile(r"^[A-Z][A-Z0-9.\-]{0,9}$")
 # 단가가 실제로 쓰이는 주문 유형(kwcli ``maps/order_price_policies.csv`` 의 required, 플러그인 ``PRICED_ORDER_TYPES``).
 # 그 밖의 유형은 플러그인이 --price 를 조용히 버리고 시장가로 내므로, 적혀 있어도 단가로 믿지 않는다.
-_PRICED = {"limit", "conditional-limit", "after-hours-single", "limit-ioc", "limit-fok", "stop-limit",
+PRICED = {"limit", "conditional-limit", "after-hours-single", "limit-ioc", "limit-fok", "stop-limit",
            "vwap-limit", "twap-limit", "loc"}
 _FALSY = {False, None, "false", "False", "0", ""}  # False == 0
 
@@ -145,7 +145,8 @@ def _from_segments(segments: list[Segment]) -> list[Order]:
         for tok in seg.words:
             runs = substitutes(tok)
             if tok != "order-preview" and orderish_text(tok) and (runs or not text_only):
-                raise Unparseable("따옴표·bash -c·$( ) 로 감싼 주문 명령은 해석하지 않는다 — 주문 명령을 그대로 실행")
+                raise Unparseable("따옴표·bash -c·$( ) 로 감싼 주문 명령은 해석하지 않는다 — 실제로 낼 주문이면 감싸지 말고 "
+                                  "한 건으로, 판정만 볼 때는 kog check '<명령>' 으로")
         if text_only:
             # 인자를 그대로 내보내는 것은 echo·printf 뿐이다(grep 의 인자는 검색어)
             if program(words) in ("echo", "printf") and orderish_text(" ".join(words)) and seg.feeds_runner:
@@ -243,7 +244,7 @@ def _market(market: str | None, exchange: str, symbol: str) -> str:
         return "domestic"
     if _TICKER.match(symbol.upper()):
         return "overseas"
-    raise Unparseable(f"국내·해외를 정할 수 없음(--market 없음, 종목 {symbol!r})")
+    raise Unparseable(f"종목은 코드로 적는다(국내 6자리, 해외 티커) — {symbol!r}")
 
 
 def is_stock_code(code: str) -> bool:
@@ -256,7 +257,7 @@ def _check_code(code: str, market: str) -> str:
     code = code.strip().upper()
     ok = _DOMESTIC_CODE.match(code) if market == "domestic" else _TICKER.match(code)
     if not ok:
-        raise Unparseable(f"종목은 코드로 적는다(국내 6자리, 해외 티커) — {code!r}. 이름이면 resolve 로 코드를 먼저 확인")
+        raise Unparseable(f"종목은 코드로 적는다(국내 6자리, 해외 티커) — {code!r}. 이름이면 종목코드를 먼저 확인")
     return code
 
 
@@ -304,7 +305,7 @@ def _from_cli(market: str, action: str, f: dict[str, str]) -> Order:
 
 def _type_and_price(f: dict[str, str]) -> tuple[str, float | None]:
     order_type = (f.get("order-type") or "limit").lower()  # 플러그인 기본값. kwcli 는 필수라 비면 스스로 거절한다
-    return order_type, _price(f.get("price")) if order_type in _PRICED else None
+    return order_type, _price(f.get("price")) if order_type in PRICED else None
 
 
 def _from_mcp(tool_input: dict) -> list[Order]:
