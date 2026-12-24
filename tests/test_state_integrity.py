@@ -139,6 +139,18 @@ def test_guard_home_does_not_depend_on_the_working_directory(tmp_path, monkeypat
         assert state_dir() == tmp_path / ".local" / "state" / "kiwoom-order-guard"
 
 
+def test_absolute_paths_work_without_a_home_folder(tmp_path, monkeypatch):
+    def unknown():
+        raise RuntimeError("Could not determine home directory.")
+
+    monkeypatch.setattr(Path, "home", unknown)   # Windows 에서 USERPROFILE 이 없을 때
+    assert config_dir() == tmp_path
+    monkeypatch.delenv("KIWOOM_ORDER_GUARD_HOME")
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    assert config_dir() == tmp_path / "kiwoom-order-guard"
+
+
 def test_settings_file_in_another_encoding_still_protects_the_plugin(home):
     settings = home / "settings.json"
     settings.write_bytes('{"메모": 1, "enabledPlugins": {"kiwoom-order-guard@kiwoom-order-guard": true}}'.encode("cp949"))

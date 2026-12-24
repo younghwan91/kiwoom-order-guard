@@ -25,29 +25,32 @@ _MAX_WINDOW_SEC = 86_400  # 최근 매수를 하루치만 보관한다(state.KEE
 def _guard_home() -> Path | None:
     """`~` 와 상대 경로는 홈 기준으로 푼다. 훅과 `kog` 는 실행 폴더가 달라 그대로 쓰면 서로 다른 곳을 본다."""
     env = os.environ.get("KIWOOM_ORDER_GUARD_HOME")
-    return Path.home() / Path(env).expanduser() if env else None
+    if not env:
+        return None
+    path = Path(env)
+    return path if path.is_absolute() else Path.home() / path.expanduser()  # 홈을 모르는 환경에서도 절대 경로는 된다
 
 
-def _base(variable: str, default: Path) -> Path:
-    """비었거나 상대 경로면 기본값(XDG 규격: 상대 경로는 무시한다)."""
-    value = Path(os.environ.get(variable) or default)
-    return value if value.is_absolute() else default
+def _base(variable: str, *default: str) -> Path:
+    """비었거나 상대 경로면 홈 아래 기본값(XDG 규격: 상대 경로는 무시한다)."""
+    value = Path(os.environ.get(variable) or "")
+    return value if value.is_absolute() else Path.home().joinpath(*default)
 
 
 def config_dir() -> Path:
     if home := _guard_home():
         return home
     if sys.platform == "win32":
-        return _base("APPDATA", Path.home()) / "kiwoom-order-guard"
-    return _base("XDG_CONFIG_HOME", Path.home() / ".config") / "kiwoom-order-guard"
+        return _base("APPDATA") / "kiwoom-order-guard"
+    return _base("XDG_CONFIG_HOME", ".config") / "kiwoom-order-guard"
 
 
 def state_dir() -> Path:
     if home := _guard_home():
         return home / "state"
     if sys.platform == "win32":
-        return _base("LOCALAPPDATA", Path.home()) / "kiwoom-order-guard" / "state"
-    return _base("XDG_STATE_HOME", Path.home() / ".local" / "state") / "kiwoom-order-guard"
+        return _base("LOCALAPPDATA") / "kiwoom-order-guard" / "state"
+    return _base("XDG_STATE_HOME", ".local", "state") / "kiwoom-order-guard"
 
 
 @dataclass(frozen=True)
