@@ -9,13 +9,18 @@
 2. 주문이 든 스크립트 파일 쓰기 → 차단
 3. 주문 전송·주문표 생성 → :func:`rules.evaluate`. 한 호출에 주문이 여럿이면 앞 주문을 센 뒤 다음을 본다
 주문도 가드도 아닌 호출은 명령을 나누지 않고 정규식만 보고 통과한다.
+
+판정에는 시간 예산이 있다. 훅이 제한 시간(기본 600초)을 넘기면 Claude Code 는 명령을 그대로 실행하므로, 판정을 오래 끄는
+글이 우회로가 된다. 예산을 넘긴 호출은 다 보지 못한 것이라 막는다.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
+import threading
 import time
 
 from . import parse
@@ -24,11 +29,19 @@ from .protect import EDIT_TOOLS, edited_text, touches_guard
 from .rules import counts_toward_limits, evaluate, order_key
 from .state import State, StateError, is_stopped, locked, writable
 
-__all__ = ["decide", "main", "record", "use_utf8"]
+__all__ = ["decide", "main", "record", "run", "use_utf8"]
 
 _PREFIX = "kiwoom-order-guard 차단:"
 # 훅이 입력을 못 읽거나 스스로 죽었을 때: 주문이나 가드 이야기면 막는다
 _RAW_HINT = re.compile(rb"kiwoom|kw_runtime|\bkog\b|order-preview")
+# 평소 판정은 수 밀리초다. CPU 시간으로 재서 기계가 바쁠 때 매도·취소까지 막지 않고, 벽시계는 멈춘 디스크에 대비한다.
+_CPU_BUDGET = 10.0
+_WALL_BUDGET = 30.0
+
+
+class _OutOfTime(Exception):
+    """예산 안에 판정을 끝내지 못했다."""
+
 
 def _writes_order_script(event: dict) -> bool:
     tool_input = event.get("tool_input")
@@ -89,6 +102,28 @@ def decide(event: dict, *, now: float | None = None) -> list[str]:
     return reasons
 
 
+def _decide_in_time(event: dict) -> list[str]:
+    """:func:`decide` 를 예산 안에서만 기다린다. SIGALRM 은 Windows 에 없어 스레드로 한다."""
+    done: list[list[str] | BaseException] = []
+
+    def judge() -> None:
+        try:
+            done.append(decide(event))
+        except BaseException as exc:  # noqa: BLE001 — 부른 쪽에서 다시 던진다
+            done.append(exc)
+
+    cpu, wall = time.process_time(), time.monotonic()
+    worker = threading.Thread(target=judge, daemon=True)
+    worker.start()
+    while not done:
+        worker.join(0.05)
+        if not done and (time.process_time() - cpu > _CPU_BUDGET or time.monotonic() - wall > _WALL_BUDGET):
+            raise _OutOfTime
+    if isinstance(done[0], BaseException):
+        raise done[0]
+    return done[0]
+
+
 def record(event: dict, *, now: float | None = None) -> None:
     """실행된 호출의 매수를 기록한다. 해석이 안 되면 기록할 것도 없다(Pre 에서 막혔을 것)."""
     now = time.time() if now is None else now
@@ -145,7 +180,10 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         return 0
     try:
-        reasons = decide(event)
+        reasons = _decide_in_time(event)
+    except _OutOfTime:
+        print(f"{_PREFIX} 판정이 너무 오래 걸려 끝까지 보지 못했다 — 명령을 짧게 나누고, 주문은 단독 명령으로 실행", file=sys.stderr)
+        return 2
     except Exception as exc:  # noqa: BLE001 — 가드가 죽으면 주문·가드와 관련된 호출만 막는다
         if _RAW_HINT.search(raw) or parse.looks_like_order(event):
             print(f"{_PREFIX} 가드 내부 오류로 막는다 — {exc!r}", file=sys.stderr)
@@ -163,5 +201,15 @@ def main(argv: list[str] | None = None) -> int:
     return 2
 
 
+def run(argv: list[str] | None = None) -> None:
+    """프로세스를 끝낸다. 판정 스레드가 아직 돌고 있어도 종료 코드가 바뀌지 않게 정리 과정을 건너뛴다."""
+    code = main(argv)
+    try:
+        sys.stdout.flush()
+        sys.stderr.flush()
+    finally:
+        os._exit(code)
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    run()

@@ -19,7 +19,7 @@ uv sync                      # 개발 의존성(pytest, ruff)까지 설치합니
 ## 테스트와 린트
 
 ```bash
-uv run pytest -q             # 1초 안팎, 키·계좌·네트워크 없이 돕니다
+uv run pytest -q             # 15초 안팎, 키·계좌·네트워크 없이 돕니다
 uv run ruff check .          # CI 와 같은 버전(uv.lock)입니다
 ```
 

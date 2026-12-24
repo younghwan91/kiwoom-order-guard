@@ -186,26 +186,44 @@ def test_order_text_that_is_not_run_passes(cmd):
     assert decide(cmd) == []
 
 
-@pytest.mark.parametrize("cmd", [
-    "echo settings" + "|echo a" * 20_000,
-    "orders buy;" + "for a;" * 20_000,
-    "stop " * 30_000,
-    "claude plugin disable " * 10_000,
-    "kiwoom-o" * 30_000,
-    "cat ~/.config/kiwoom-order-guard/config.toml; cd /a; cd /b; " + "rm a; " * 10_000,
-    "git commit -m \"" + "$(cat <<'EOF'\n" * 10_000 + "\"",
-    "echo settings " + "a" * 1_000_000,
-    "echo settings " + "a'b'" * 100_000,
-    "cat > /tmp/a.md <<'EOF'\nsettings\n" + "plain words in a long document\n" * 8_000 + "EOF",
-])
-def test_long_commands_are_judged_in_linear_time(cmd):
-    start = time.perf_counter()
-    decide(cmd)
-    assert time.perf_counter() - start < 5   # 제곱 시간이면 수십 초가 넘는다(부하를 감안해 넉넉히)
+def _cpu(judge, text: str) -> float:
+    start = time.process_time()
+    judge(text)
+    return time.process_time() - start
+
+
+def _assert_linear(judge, build) -> None:
+    """길이를 4배로 늘릴 때 CPU 시간의 비율을 본다(선형 4배, 제곱 16배). 벽시계 한도는 러너가 느리면 틀린다."""
+    n = 1_000
+    while _cpu(judge, build(n)) < 0.1:   # Windows 의 CPU 시계 눈금(약 16ms)보다 충분히 크게
+        n *= 2
+        assert n < 50_000_000, "잴 만큼 느려지지 않는다"
+    ratios = []
+    for _ in range(3):
+        ratios.append(_cpu(judge, build(4 * n)) / max(_cpu(judge, build(n)), 0.016))
+        if ratios[-1] < 8:
+            return
+    pytest.fail(f"길이 4배에 CPU 시간이 {min(ratios):.1f}배 — 선형이 아니다")
+
+
+@pytest.mark.parametrize(("head", "unit", "tail"), [
+    ("echo settings", "|echo a", ""),
+    ("orders buy;", "for a;", ""),
+    ("", "stop ", ""),
+    ("", "claude plugin disable ", ""),
+    ("", "kiwoom-o", ""),
+    ("cat ~/.config/kiwoom-order-guard/config.toml; cd /a; cd /b; ", "rm a; ", ""),
+    ('git commit -m "', "$(cat <<'EOF'\n", '"'),
+    ("echo settings ", "a", ""),
+    ("echo settings ", "a'b'", ""),
+    ("cat > /tmp/a.md <<'EOF'\nsettings\n", "plain words in a long document\n", "EOF"),
+], ids=["pipes", "loops", "stop", "plugin-off", "glob-name", "removes", "nested", "one-word", "quotes", "heredoc"])
+def test_long_commands_are_judged_in_linear_time(head, unit, tail):
+    _assert_linear(decide, lambda n: head + unit * n + tail)
 
 
 def test_long_script_is_judged_in_linear_time():
-    start = time.perf_counter()
-    event = {"tool_name": "Write", "tool_input": {"file_path": "/tmp/a.py", "content": "orders buy\n" * 50_000}}
-    assert hook.decide(event, now=NOW) == []
-    assert time.perf_counter() - start < 5
+    def judge(content: str) -> None:
+        event = {"tool_name": "Write", "tool_input": {"file_path": "/tmp/a.py", "content": content}}
+        assert hook.decide(event, now=NOW) == []
+    _assert_linear(judge, lambda n: "orders buy\n" * n)
