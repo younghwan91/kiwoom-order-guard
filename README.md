@@ -33,13 +33,19 @@ Claude Code에서 플러그인을 설치합니다.
 ```text
 /plugin marketplace add younghwan91/kiwoom-order-guard
 /plugin install kiwoom-order-guard@kiwoom-order-guard
+/reload-plugins
 ```
 
 한도는 **사용자가 직접** 터미널에서 초기화합니다.
 
 ```bash
-uvx --from git+https://github.com/younghwan91/kiwoom-order-guard kog init
+uv tool install git+https://github.com/younghwan91/kiwoom-order-guard
+kog init
 ```
+
+`kog`를 찾지 못하면 `uv tool update-shell`을 실행하고 터미널을 다시 엽니다.
+
+마지막으로 Claude Code에 "`kog init`을 실행해 줘"라고 요청합니다. `kiwoom-order-guard 차단:`이 나오면 훅이 동작하는 것입니다.
 
 - **설정 위치**: Linux·macOS `~/.config/kiwoom-order-guard/config.toml`, Windows `%APPDATA%\kiwoom-order-guard\config.toml`에 만들어지며 `kog config`로 확인할 수 있습니다.
 - **오타·누락 방어**: 모르는 키나 형식이 틀린 값이 있거나 `kog init` 이후 설정 파일이 사라지면 매수·정정 주문을 자동으로 막습니다.

@@ -115,11 +115,11 @@ flowchart LR
 | `kog stop` / `kog resume` | 비상정지 켜기 / 풀기 (`resume` 은 에이전트가 못 한다) |
 | `kog check '<명령>'` | Bash 명령 하나를 훅과 똑같이 판정만 해 본다(기록 안 함) |
 
-설치 없이 바로 실행할 때:
+`kog` 설치와 업데이트:
 
 ```bash
-uvx --from git+https://github.com/younghwan91/kiwoom-order-guard kog init     # 기본 설정 파일 생성
-uvx --from git+https://github.com/younghwan91/kiwoom-order-guard kog config   # 설정 위치·내용 확인
+uv tool install git+https://github.com/younghwan91/kiwoom-order-guard
+uv tool upgrade kiwoom-order-guard
 ```
 
 설치한 플러그인은 버전이 바뀔 때만 갱신된다. 새 버전 받기:

@@ -33,13 +33,19 @@ Install the plugin in Claude Code:
 ```text
 /plugin marketplace add younghwan91/kiwoom-order-guard
 /plugin install kiwoom-order-guard@kiwoom-order-guard
+/reload-plugins
 ```
 
 Initialize limits **directly as a human** in your terminal:
 
 ```bash
-uvx --from git+https://github.com/younghwan91/kiwoom-order-guard kog init
+uv tool install git+https://github.com/younghwan91/kiwoom-order-guard
+kog init
 ```
+
+If `kog` is not found, run `uv tool update-shell` and reopen the terminal.
+
+Finally, ask Claude Code to run `kog init`. If you see `kiwoom-order-guard 차단:` ("blocked"), the hook is working.
 
 - **Config path**: Created at `~/.config/kiwoom-order-guard/config.toml` (Windows: `%APPDATA%\kiwoom-order-guard\config.toml`); run `kog config` to inspect it.
 - **Fail-closed on errors**: Unknown keys, malformed values, or a missing config file after `kog init` block buy and modify orders automatically.

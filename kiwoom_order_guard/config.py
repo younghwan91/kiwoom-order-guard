@@ -12,6 +12,7 @@ import os
 import sys
 import tomllib
 from dataclasses import dataclass, field, fields
+from difflib import get_close_matches
 from pathlib import Path
 
 from .parse import is_stock_code
@@ -95,12 +96,12 @@ whitelist = []                 # 비어 있지 않으면 이 종목만 매수 �
 
 
 def _coerce(name: str, value: object, default: object, path: Path) -> object:
-    def bad() -> ValueError:
-        return ValueError(f"{name} 의 형식이 틀림({type(value).__name__}) — {path}")
+    def bad(expected: str) -> ValueError:
+        return ValueError(f"{name} 의 값이 틀림({value!r}) — {expected} ({path})")
 
     if isinstance(default, frozenset):
         if not isinstance(value, list) or not all(isinstance(v, str | int) and not isinstance(v, bool) for v in value):
-            raise bad()
+            raise bad('["005930"] 처럼 목록으로 적는다')
         codes = frozenset(str(v).strip().upper() for v in value)
         if wrong := sorted(c for c in codes if not is_stock_code(c)):
             # 어떤 주문과도 맞지 않는 값은 조용히 안 걸린다(005930 을 5930·A005930·삼성전자로 적은 경우)
@@ -108,19 +109,19 @@ def _coerce(name: str, value: object, default: object, path: Path) -> object:
         return codes
     if isinstance(default, bool):
         if not isinstance(value, bool):
-            raise bad()
+            raise bad("true 또는 false 로 적는다(따옴표 없이)")
         return value
     if isinstance(default, int):
         if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-            raise bad()
+            raise bad("0 이상의 정수로 적는다(따옴표·쉼표 없이)")
         if name == "duplicate_window_sec" and value > MAX_WINDOW_SEC:
             raise ValueError(f"{name} 는 {MAX_WINDOW_SEC}(하루)까지 — {path}")
         return value
     if isinstance(default, float):
         if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value) or value < 0:
-            raise bad()
+            raise bad("0 이상의 숫자로 적는다(따옴표·쉼표 없이)")
         return float(value)
-    raise bad()
+    raise TypeError(name)  # Config 에 새 형식의 필드를 더했을 때만
 
 
 def load_config(path: Path | None = None) -> Config:
@@ -137,10 +138,13 @@ def load_config(path: Path | None = None) -> Config:
     try:
         data = tomllib.loads(text)
     except tomllib.TOMLDecodeError as exc:
-        raise ValueError(f"설정 파일 문법 오류 — {exc} ({path})") from exc
+        raise ValueError(f"설정 파일 문법 오류 — {exc} ({path}). 숫자는 쉼표 없이, true·false 는 소문자로, "
+                         '종목코드는 "005930" 처럼 따옴표로 적는다') from exc
     default = Config()
     known = {f.name for f in fields(Config)}
     unknown = sorted(set(data) - known)
     if unknown:
-        raise ValueError(f"알 수 없는 설정 키: {', '.join(unknown)} ({path})")
+        close = [m for k in unknown for m in get_close_matches(k, known, n=1)]
+        hint = f" — {', '.join(close)} 인가?" if close else ""
+        raise ValueError(f"알 수 없는 설정 키: {', '.join(unknown)}{hint} ({path})")
     return Config(**{k: _coerce(k, v, getattr(default, k), path) for k, v in data.items()})

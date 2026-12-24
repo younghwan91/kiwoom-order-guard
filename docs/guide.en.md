@@ -114,11 +114,11 @@ This hook is a seatbelt, not a vault.
 | `kog stop` / `kog resume` | Enable / clear emergency stop (`resume` cannot be run by an agent) |
 | `kog check '<cmd>'` | Dry run of a single Bash command with the same verdict as the hook (no recording) |
 
-Run directly without installing:
+Install and update `kog`:
 
 ```bash
-uvx --from git+https://github.com/younghwan91/kiwoom-order-guard kog init     # Create default config file
-uvx --from git+https://github.com/younghwan91/kiwoom-order-guard kog config   # Show config path and contents
+uv tool install git+https://github.com/younghwan91/kiwoom-order-guard
+uv tool upgrade kiwoom-order-guard
 ```
 
 The installed plugin only updates when its version changes. To get a new version:

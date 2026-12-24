@@ -24,7 +24,7 @@ from .protect import EDIT_TOOLS, edited_text, touches_guard
 from .rules import counts_toward_limits, evaluate, order_key
 from .state import State, StateError, is_stopped, locked, writable
 
-__all__ = ["decide", "main", "record"]
+__all__ = ["decide", "main", "record", "use_utf8"]
 
 _PREFIX = "kiwoom-order-guard 차단:"
 # 훅이 입력을 못 읽거나 스스로 죽었을 때: 주문이나 가드 이야기면 막는다
@@ -117,13 +117,18 @@ def _read_event() -> tuple[dict, bytes]:
     return (event if isinstance(event, dict) else {}), raw
 
 
-def main(argv: list[str] | None = None) -> int:
-    argv = sys.argv[1:] if argv is None else argv
+def use_utf8() -> None:
+    """한글 Windows 에서 출력을 파이프로 받으면 cp949 라 '—' 를 찍다가 죽는다."""
     for stream in (sys.stdout, sys.stderr):
         try:
-            stream.reconfigure(encoding="utf-8", errors="replace")  # 한글 Windows 콘솔(cp949)
+            stream.reconfigure(encoding="utf-8", errors="replace")
         except (AttributeError, ValueError):
             pass
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    use_utf8()
     event, raw = _read_event()
     if argv[:1] == ["post"]:
         try:
@@ -151,6 +156,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"- {reason}", file=sys.stderr)
     if len(reasons) > 5:
         print(f"- 외 {len(reasons) - 5}건", file=sys.stderr)
+    print("한도·반복에 걸린 주문은 나누거나 수량·단가를 바꿔 다시 내지 말고 사용자에게 알린다.", file=sys.stderr)
     print("한도는 사용자가 설정 파일을 직접 고쳐 바꾼다(위치는 터미널에서 `kog config`).", file=sys.stderr)
     return 2
 
