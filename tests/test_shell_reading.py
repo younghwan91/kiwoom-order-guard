@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -149,5 +150,57 @@ def test_prices_that_differ_after_six_digits_are_different_orders(home):
 
 def test_split_keeps_quoted_operators_and_drops_redirects():
     [a, b] = split("a ';' \"x|y\" 2>&1 >out {} | b '#c' d#e # f")
-    assert (a.words, a.outputs, a.piped) == (["a", ";", "x|y", "{}"], ["1", "out"], False)
-    assert (b.words, b.piped) == (["b", "#c", "d#e"], True)
+    assert (a.words, a.outputs) == (["a", ";", "x|y", "{}"], ["1", "out"])
+    assert b.words == ["b", "#c", "d#e"]
+
+
+ORDER = f"{BIG} --confirm"
+
+
+@pytest.mark.parametrize("cmd", [
+    f"line=x; echo ${{line%% #*}}; {ORDER}",
+    f'echo "${{line%%"#"*}}"; {ORDER}',
+    f"bash <<< '{ORDER}'",
+    f"cat <<< '{ORDER}' | bash",
+    f"cat <<EOF\n# result $({ORDER})\nEOF",
+    f"cat <<EOF\n- a # `{ORDER}`\nEOF",
+    f"echo $'don\\'t'; {ORDER} # it's",
+    f"{{ echo {ORDER}; echo x; }} | bash",
+    f"(echo '{ORDER}'; echo) 2>&1 | bash",
+    f"for i in 1 2; do echo '{ORDER}'; done | sh",
+    f"echo '{ORDER}' | (cd /tmp; bash)",
+    f"echo hi \\\r\n{ORDER}",
+    f"echo {'$(' * 600}{')' * 600}; {ORDER}",
+])
+def test_nothing_hides_an_order_that_bash_would_run(cmd):
+    assert decide(cmd)
+
+
+@pytest.mark.parametrize("cmd", [
+    f"cat <<'EOF' > notes.md\n# result `{SMALL.replace(' --confirm', '')}`\nEOF",
+    f"echo '{ORDER}'; ls | xargs wc -l",
+    f"(echo '{ORDER}'; echo) | sort",
+])
+def test_order_text_that_is_not_run_passes(cmd):
+    assert decide(cmd) == []
+
+
+@pytest.mark.parametrize("cmd", [
+    "echo settings" + "|echo a" * 20_000,
+    "orders buy;" + "for a;" * 20_000,
+    "stop " * 30_000,
+    "echo settings " + "a" * 1_000_000,
+    "echo settings " + "a'b'" * 100_000,
+    "cat > /tmp/a.md <<'EOF'\nsettings\n" + "plain words in a long document\n" * 8_000 + "EOF",
+])
+def test_long_commands_are_judged_in_linear_time(cmd):
+    start = time.perf_counter()
+    decide(cmd)
+    assert time.perf_counter() - start < 5   # 제곱 시간이면 수십 초가 넘는다(부하를 감안해 넉넉히)
+
+
+def test_long_script_is_judged_in_linear_time():
+    start = time.perf_counter()
+    event = {"tool_name": "Write", "tool_input": {"file_path": "/tmp/a.py", "content": "orders buy\n" * 50_000}}
+    assert hook.decide(event, now=NOW) == []
+    assert time.perf_counter() - start < 5

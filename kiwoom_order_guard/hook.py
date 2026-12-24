@@ -26,11 +26,12 @@ from .state import State, StateError, is_stopped, locked, writable
 __all__ = ["decide", "main", "record"]
 
 _PREFIX = "kiwoom-order-guard 차단:"
-_RAW_HINT = re.compile(rb"kiwoomcli|kiwoom_cli|kw_runtime|kiwoom_order_submit")
+# 훅이 입력을 못 읽거나 스스로 죽었을 때: 주문이나 가드 이야기면 막는다
+_RAW_HINT = re.compile(rb"kiwoom|kw_runtime|\bkog\b|order-preview")
 
 def _writes_order_script(event: dict) -> bool:
     tool_input = event.get("tool_input")
-    if event.get("tool_name") not in EDIT_TOOLS or not isinstance(tool_input, dict):
+    if str(event.get("tool_name") or "") not in EDIT_TOOLS or not isinstance(tool_input, dict):
         return False
     path = str(tool_input.get("file_path") or "").lower()
     return path.endswith(parse.SCRIPT_EXT) and parse.orderish_text(edited_text(tool_input))
@@ -109,7 +110,7 @@ def _read_event() -> tuple[dict, bytes]:
         return {}, b""
     try:
         event = json.loads(raw.decode("utf-8", errors="replace")) if raw.strip() else {}
-    except ValueError:
+    except (ValueError, RecursionError):
         return {}, raw
     return (event if isinstance(event, dict) else {}), raw
 
@@ -131,13 +132,13 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if not event:
         if _RAW_HINT.search(raw):
-            print(f"{_PREFIX} 훅 입력을 읽지 못했는데 주문 단서가 있어 막는다", file=sys.stderr)
+            print(f"{_PREFIX} 훅 입력을 읽지 못했는데 주문·가드 단서가 있어 막는다", file=sys.stderr)
             return 2
         return 0
     try:
         reasons = decide(event)
-    except Exception as exc:  # noqa: BLE001 — 가드가 죽으면 주문 경로만 막는다
-        if parse.looks_like_order(event) or _RAW_HINT.search(raw):
+    except Exception as exc:  # noqa: BLE001 — 가드가 죽으면 주문·가드와 관련된 호출만 막는다
+        if _RAW_HINT.search(raw) or parse.looks_like_order(event):
             print(f"{_PREFIX} 가드 내부 오류로 막는다 — {exc!r}", file=sys.stderr)
             return 2
         return 0

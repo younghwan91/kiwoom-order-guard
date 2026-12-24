@@ -11,11 +11,12 @@ import posixpath
 import re
 from collections.abc import Iterator
 from fnmatch import fnmatchcase
+from functools import lru_cache
 from pathlib import Path
 
 from .config import config_dir, state_dir
 from .parse import SHELL_TOOLS
-from .shell import Segment, ShellSyntaxError, command_words, feeds_runner, is_text_only, program, split
+from .shell import Segment, ShellSyntaxError, command_words, is_text_only, program, split
 
 __all__ = ["EDIT_TOOLS", "edited_text", "touches_guard"]
 
@@ -39,7 +40,8 @@ _PLUGIN_OFF = re.compile(
     r"\bplugins?\s+(?:marketplace\s+)?(?:disable|uninstall|remove|rm)\b[^\n]*kiwoom-order-guard"
     r"|\bplugins?\s+disable\b[^\n]*\s(?:-a|--all)\b"
 )
-_STOP_DELETE = re.compile(r"\bstop\b.*(?:-delete|\brm\b|\bunlink\b|\bmv\b)|(?:\brm\b|\bunlink\b|\bmv\b).*\bstop\b")
+_STOP = re.compile(r"\bstop\b")
+_DELETE = re.compile(r"-delete\b|\b(?:rm|unlink|mv)\b")
 _SETTINGS = re.compile(r"settings(?:\.local)?\.json\b")
 _HOOK_OFF = ("disableallhooks", "kiwoom_order_guard_home")
 _ENABLED = re.compile(r'"kiwoom-order-guard@[^"]*"\s*:\s*true')
@@ -107,17 +109,29 @@ def _absolute(path: str, cwd: str) -> str:
 
 
 def _guard_dirs() -> set[str]:
-    dirs = [str(config_dir()), str(state_dir())]
-    return {_fold(d) for d in [*dirs, *map(os.path.realpath, dirs)]}
+    return _with_real_paths(str(config_dir()), str(state_dir()))
 
 
-def _is_protected(path: str, cwd: str) -> bool:
+@lru_cache(maxsize=4)
+def _with_real_paths(*dirs: str) -> set[str]:
+    return {_fold(d) for d in [*dirs, *map(_real, dirs)]}
+
+
+def _real(path: str) -> str:
+    try:
+        return os.path.realpath(path)
+    except (OSError, ValueError):   # NUL·짝 없는 서로게이트가 든 경로
+        return path
+
+
+def _is_protected(path: str, cwd: str, *, follow: bool = True) -> bool:
     absolute = _absolute(path, cwd)
     folded = _fold(absolute)
     if _PROTECTED.search(_fold(path)) or _PROTECTED.search(folded):
         return True
-    places = {folded, _fold(os.path.realpath(absolute))} if posixpath.isabs(absolute) else {folded}
-    return any(p == d or p.startswith(f"{d}/") for p in places for d in _guard_dirs())
+    # 심볼릭 링크는 파일을 만지는 명령에서만 따라간다(긴 글의 단어마다 디스크를 보지 않게)
+    places = {folded, _fold(_real(absolute))} if follow and posixpath.isabs(absolute) else {folded}
+    return any(p == d or p.startswith(f"{d}/") for d in _guard_dirs() for p in places)
 
 
 def _contains_guard(path: str, cwd: str) -> bool:
@@ -168,19 +182,26 @@ def _after_edit(text: str, tool_input: dict) -> str:
 
 # ------------------------------------------------------------------ 셸
 
-def _shell(command: str, cwd: str, *, powershell: bool = False) -> str | None:
+def _shell(command: str, cwd: str, *, powershell: bool = False, depth: int = 0) -> str | None:
     folded = _fold(command)
     if not _HINT.search(folded) and not any(posixpath.basename(d) in folded for d in _guard_dirs()):
         return None
     try:
+        if depth > 10:
+            raise ShellSyntaxError("명령이 너무 깊게 겹침")
         segments = split(command, powershell=powershell)
     except ShellSyntaxError:
         blunt = (_PROTECTED, _HUMAN_ONLY, _PLUGIN_OFF)
         return _HUMAN if any(p.search(folded) for p in blunt) or "disableallhooks" in folded else None
-    for i, seg in enumerate(segments):
+    for seg in segments:
         words = command_words(seg.words)
-        if reason := _segment(segments, i, words, folded, cwd, powershell):
+        if reason := _segment(seg, words, folded, cwd):
             return reason
+        if not is_text_only(words):
+            for w in words:   # bash -c "cd ~/.config && rm -rf …"
+                if w != command and re.search(r"\s", w) and (
+                        reason := _shell(w, cwd, powershell=powershell, depth=depth + 1)):
+                    return reason
         if program(words) in _CD and len(words) > 1:
             cwd = _absolute(words[-1], cwd)
     return None
@@ -197,19 +218,18 @@ def _reads_only(words: list[str]) -> bool:
     return is_text_only(words) or head in _READERS
 
 
-def _segment(segments: list[Segment], i: int, words: list[str], command: str, cwd: str, powershell: bool) -> str | None:
-    seg = segments[i]
+def _segment(seg: Segment, words: list[str], command: str, cwd: str) -> str | None:
     text = _fold(" ".join(words))
-    if is_text_only(words) and not feeds_runner(segments, i):
+    if is_text_only(words) and not seg.feeds_runner:
         # 글자만 다뤄도 $( )·백틱 안은 셸이 실행한다
         text = _fold(" ".join(w for w in words if "$(" in w or "`" in w))
     if _HUMAN_ONLY.search(text) or _PLUGIN_OFF.search(text) or "disableallhooks" in text:
         return _HUMAN
-    if _STOP_DELETE.search(text) and (".config" in command or "kiwoom-order-guard" in command):
+    if _STOP.search(text) and _DELETE.search(text) and (".config" in command or "kiwoom-order-guard" in command):
         return _HUMAN
 
     head = program(words)
-    reads = _reads_only(words) and not feeds_runner(segments, i, shells_only=True)
+    reads = _reads_only(words) and not seg.feeds_shell
     if reads:
         written = [w for w in words if "$(" in w or "`" in w]
     elif head in _COPIERS:
@@ -217,7 +237,8 @@ def _segment(segments: list[Segment], i: int, words: list[str], command: str, cw
     else:
         written = [part for w in seg.words for part in {w, w.partition("=")[2]} if part]
     written += seg.outputs
-    if any(_is_protected(w, cwd) for w in written):
+    follow = head in _WRITERS
+    if any(_is_protected(w, cwd, follow=follow or w in seg.outputs) for w in written):
         return _HUMAN
     if head in _REMOVERS and any(_contains_guard(w, cwd) for w in words[1:] if not w.startswith("-")):
         return _HUMAN
@@ -227,10 +248,6 @@ def _segment(segments: list[Segment], i: int, words: list[str], command: str, cw
     if _SETTINGS.search(text) and not (reads and head != "jq") and any(
             h in command for h in ("kiwoom-order-guard@", "enabledplugins", "kiwoom_order_guard_home")):
         return _HUMAN
-    if not is_text_only(words):
-        for w in words[1:]:   # bash -c "cd ~/.config && rm -rf …"
-            if re.search(r"\s", w) and (reason := _shell(w, cwd, powershell=powershell)):
-                return reason
     return None
 
 

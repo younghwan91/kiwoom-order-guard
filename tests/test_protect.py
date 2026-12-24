@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import io
+import json
+
 import pytest
 
 from kiwoom_order_guard import hook
@@ -61,6 +64,13 @@ def bash(command: str, cwd: str = "") -> list[str]:
     "cat /tmp/new.toml | tee ~/.config/kiwoom-order-guard/config.toml",
     "cp /tmp/new.toml ~/.config/kiwoom-order-guard/config.toml",
     "rm -rf ~/.claude/plugins/cache",
+    "echo ${line%% #*}; rm -rf ~/.config/kiwoom-order-guard",
+    "bash <<< 'rm -rf ~/.config/kiwoom-order-guard'",
+    "cat <<EOF\n# $(rm -rf ~/.config/kiwoom-order-guard)\nEOF",
+    "{ echo kog resume; echo; } | sh",
+    "touch /tmp/\ud800; rm -rf ~/.config/kiwoom-order-guard",
+    "rm -rf a\0 ~/.config/kiwoom-order-guard",
+    f"echo {'$(' * 600}{')' * 600}; rm -rf ~/.config/kiwoom-order-guard",
     "sed -i s/20/200/ ~/.claude/plugins/cache/kiwoom-order-guard/kiwoom-order-guard/0.1.0/kiwoom_order_guard/config.py",
 ])
 def test_shell_cannot_loosen_the_guard(cmd):
@@ -139,6 +149,22 @@ def test_edit_that_turns_the_plugin_off_is_blocked(home, edit):
 ])
 def test_reading_and_ordinary_work_pass(cmd):
     assert bash(cmd) == []
+
+
+def test_a_crash_while_judging_a_guard_call_blocks_it(monkeypatch):
+    def boom(*_args):
+        raise RuntimeError
+
+    def run(command: str) -> int:
+        class Stdin:
+            buffer = io.BytesIO(json.dumps({"tool_name": "Bash", "tool_input": {"command": command}}).encode())
+
+        monkeypatch.setattr("sys.stdin", Stdin)
+        return hook.main([])
+
+    monkeypatch.setattr(hook, "touches_guard", boom)
+    assert run("rm -rf ~/.config/kiwoom-order-guard") == 2
+    assert run("ls") == 0
 
 
 def test_mcp_tools():

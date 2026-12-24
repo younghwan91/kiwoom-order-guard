@@ -23,7 +23,7 @@ import math
 import re
 from dataclasses import dataclass
 
-from .shell import Segment, ShellSyntaxError, command_words, feeds_runner, is_text_only, program, split
+from .shell import Segment, ShellSyntaxError, command_words, is_text_only, program, split
 
 __all__ = ["SCRIPT_EXT", "SHELL_TOOLS", "Order", "Unparseable", "is_stock_code", "looks_like_order", "orderish_text", "orders_from_event"]
 
@@ -36,12 +36,9 @@ _PS_ESCAPE = re.compile(r"`(?:\r?\n)?")
 _WRITE = r"(?:buy|sell|modify|cancel|credit-\w+|gold-\w+)\b"
 # 따옴표·백슬래시를 지운 원문에서 찾는다 — 실행 파일 이름과 무관하게(`$KW`, `ki''woomcli` 도 걸리게).
 # 단어 사이의 쉼표는 파이썬 인자 목록(["orders", "buy", …])이다.
-_STRICT = re.compile(
-    rf"\borders[\s,]+{_WRITE}.*?--confirm(?![\w-])"
-    r"|\bexchange[\s,]+request\b.*?--confirm(?![\w-])"
-    r"|(?<![\w./-])order-preview(?![\w./*-])",
-    re.DOTALL,
-)
+_SENDS = re.compile(rf"\borders[\s,]+{_WRITE}|\bexchange[\s,]+request\b")
+_CONFIRM = re.compile(r"--confirm(?![\w-])")
+_PREVIEW = re.compile(r"(?<![\w./-])order-preview(?![\w./*-])")
 # 구조 해석을 해 볼 만한 명령: --confirm 이나 주문 동작이 변수 안에 숨어 있을 수 있다.
 _CANDIDATE = re.compile(rf"\borders[\s,]+(?:{_WRITE}|\$)|\bexchange[\s,]+request\b|\border-preview\b")
 _SQUASH = re.compile(r"[\"'\\]")
@@ -91,7 +88,11 @@ class Order:
 
 def orderish_text(text: str) -> bool:
     """따옴표를 지운 글이 주문 전송·주문표 생성처럼 보이나(스크립트 파일 검사에도 쓴다)."""
-    return bool(_STRICT.search(_SQUASH.sub("", text)))
+    text = _SQUASH.sub("", text)
+    if _PREVIEW.search(text):
+        return True
+    sends = _SENDS.search(text)
+    return bool(sends and _CONFIRM.search(text, sends.end()))
 
 
 def looks_like_order(event: dict) -> bool:
@@ -132,10 +133,11 @@ def _joined(event: dict) -> str:
 def _from_segments(segments: list[Segment]) -> list[Order]:
     orders: list[Order] = []
     live = [s for s in segments if not is_text_only(command_words(s.words))]
-    if any(orderish_text(" ".join(s.words)) for s in segments) and any(
-            t.lower().endswith(SCRIPT_EXT) for s in segments for t in s.outputs):
+    live_order = any(orderish_text(" ".join(s.words)) for s in live)
+    if any(t.lower().endswith(SCRIPT_EXT) for s in segments for t in s.outputs) and any(
+            orderish_text(" ".join(s.words)) for s in segments):
         raise Unparseable("주문이 든 스크립트 파일은 쓰지 않는다 — 주문은 명령으로 한 건씩 직접 실행")
-    for i, seg in enumerate(segments):
+    for seg in segments:
         words = command_words(seg.words)
         text_only = is_text_only(words)
         # kog check 와 글자만 다루는 명령(grep·echo·git…)은 인자를 실행하지 않는다 — 단 $( )·백틱은 셸이 실행한다
@@ -145,12 +147,12 @@ def _from_segments(segments: list[Segment]) -> list[Order]:
                 raise Unparseable("따옴표·bash -c·$( ) 로 감싼 주문 명령은 해석하지 않는다 — 주문 명령을 그대로 실행")
         if text_only:
             # 인자를 그대로 내보내는 것은 echo·printf 뿐이다(grep 의 인자는 검색어)
-            if program(words) in ("echo", "printf") and orderish_text(" ".join(words)) and feeds_runner(segments, i):
+            if program(words) in ("echo", "printf") and orderish_text(" ".join(words)) and seg.feeds_runner:
                 raise Unparseable("셸로 넘기는 주문 글은 해석하지 않는다 — 주문 명령을 그대로 실행")
             continue
         repeats = bool(words) and (words[0].lower() in _LOOP_HEADS or words[0] == "%"
                                    or bool(_LOOP_ANY.intersection(w.lower() for w in words)))
-        if repeats and (_mentions_order(words) or any(orderish_text(" ".join(s.words)) for s in live)):
+        if repeats and (live_order or _mentions_order(words)):
             raise Unparseable("반복문·xargs·find -exec 안의 주문은 보지 않는다 — 주문은 한 건씩 단독 명령으로")
         order = _from_words(words)
         if order is not None:
