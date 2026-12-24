@@ -60,6 +60,7 @@ See the [README](../README.en.md#inspection-rules--defaults) for a quick summary
   Writing script files containing orders (`.sh`, `.py`, `.ps1`, etc.) is also blocked.
 - **A price only counts for limit-type orders.** The plugin drops `--price` on market orders and sends them at market, so a market buy is blocked even when a price is given.
 - **Counts only track executed calls.** Recording happens in `PostToolUse` and `PostToolUseFailure`, so orders rejected by the human at the permission prompt are not counted.
+  With the plugin, the preview is what counts, so a preview you never submit still uses one attempt.
   Calls that time out or fail are counted, because the order may already have been sent.
   If a single call contains multiple orders, each earlier order is counted before evaluating the next.
 
@@ -82,19 +83,19 @@ Inspection on that path matters when using only the MCP server or kwcli without 
 This hook is a seatbelt, not a vault.
 
 - **Calls bypassing hooks.** The following are not seen:
-  - Running an already-existing script file (`bash o.sh`) — only writing new scripts is blocked
+  - Running a script file (`bash o.sh`) — only writing orders into `.sh`, `.bash`, `.zsh`, `.py`, `.ps1`, `.bat` or `.cmd` files is blocked
   - Agent calling REST APIs directly from Python
   - Direct `POST` requests to the plugin runtime HTTP endpoint
   - Manual orders clicked by a human in the Trading Surface UI
 - **Outside Claude Code.** Hooks only run in Claude Code; MCP calls from Claude Desktop, Codex, or Cursor pass through.
   The official plugin docs note the same limitation.
-- **When the hook fails to start.** Without `uv` or Python 3.13, Claude Code passes failed hooks through rather than blocking.
-  The official plugin behaves the same way.
+- **When the hook fails to start.** Without `uv`, or when the hook times out, Claude Code lets the call through. The official plugin behaves the same way.
+  If `uv` is present but Python 3.13 cannot be found or downloaded (offline), every tool the hook covers is blocked; run `uv python install 3.13`.
 - **Orders sent at the same moment.** Counts and repeats are recorded after execution. Buys sent simultaneously by two sessions or subagents
   do not see each other, and an order interrupted with Esc is not recorded.
 - **Cannot guarantee prevention of guard tampering.** Writing or deleting the config/state directories or the installed plugin copy, `kog resume`, disabling the plugin, and `disableAllHooks` are blocked,
   but string matching can be worked around by a determined agent. Account-level limits remain the true last line of defense.
-  Reading is allowed. A `settings.json` that enables this plugin can only be changed with the Edit and Write tools, not from the shell.
+  Read commands such as `cat` and `grep` are allowed. A `settings.json` that enables this plugin can only be changed with the Edit and Write tools, not from the shell.
 - **No market-price checks.** Previous close, price-limit bands, and deviation from current price are not in v0.1;
   they will not be added until quote response fields are verified against the live server.
 - **No risky-disclosure filtering.** Blocking halted, managed, or same-day rights-offering/CB-disclosure stocks is planned for the next release.
@@ -118,6 +119,13 @@ Run directly without installing:
 ```bash
 uvx --from git+https://github.com/younghwan91/kiwoom-order-guard kog init     # Create default config file
 uvx --from git+https://github.com/younghwan91/kiwoom-order-guard kog config   # Show config path and contents
+```
+
+The installed plugin only updates when its version changes. To get a new version:
+
+```bash
+claude plugin marketplace update kiwoom-order-guard
+claude plugin update kiwoom-order-guard@kiwoom-order-guard
 ```
 
 ## Development

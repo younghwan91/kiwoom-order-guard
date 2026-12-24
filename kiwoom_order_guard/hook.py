@@ -149,7 +149,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"- {reason}", file=sys.stderr)
     if len(reasons) > 5:
         print(f"- 외 {len(reasons) - 5}건", file=sys.stderr)
-    print("한도는 사용자가 직접 바꾼다(터미널에서 `kog config`).", file=sys.stderr)
+    print("한도는 사용자가 설정 파일을 직접 고쳐 바꾼다(위치는 터미널에서 `kog config`).", file=sys.stderr)
     return 2
 
 
