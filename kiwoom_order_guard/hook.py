@@ -1,7 +1,8 @@
 """Claude Code 훅. 막을 때는 exit 2 + stderr (공식 플러그인 ``prod_guard`` 와 같은 방식).
 
 ``python -m kiwoom_order_guard.hook``       PreToolUse — 판정만, 상태는 읽기만
-``python -m kiwoom_order_guard.hook post``  PostToolUse — 실제로 실행된 매수를 기록
+``python -m kiwoom_order_guard.hook post``  PostToolUse·PostToolUseFailure — 실제로 실행된 매수를 기록.
+                                            실패·시간 초과한 호출도 주문은 이미 나갔을 수 있다
 
 판정 순서
 1. 가드 설정·상태를 건드리거나 가드를 끄려는 도구 호출 → 차단
@@ -12,7 +13,6 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 import sys
 import time
@@ -20,7 +20,7 @@ import time
 from . import parse
 from .config import config_dir, load_config, state_dir
 from .rules import counts_toward_limits, evaluate, order_key
-from .state import STOP_FILE, State, locked
+from .state import State, StateError, is_stopped, locked, writable
 
 __all__ = ["decide", "main", "record"]
 
@@ -105,7 +105,7 @@ def _disables_on_write(path: str, content: str) -> bool:
     try:
         from pathlib import Path
 
-        current = Path(path).expanduser().read_text(encoding="utf-8")
+        current = Path(path).expanduser().read_text(encoding="utf-8", errors="replace")
     except OSError:
         return False
     return bool(_OUR_KEY_TRUE.search(current)) and not _OUR_KEY_TRUE.search(content)
@@ -138,11 +138,16 @@ def decide(event: dict, *, now: float | None = None) -> list[str]:
         if all(_risk_reducing(o) for o in orders):
             return []
         return [f"설정을 읽지 못해 매수·정정을 막는다 — {exc}"]
-    if any(counts_toward_limits(o) for o in orders) and not _state_writable():
+    if any(counts_toward_limits(o) for o in orders) and not writable(state_dir()):
         return [f"상태 폴더({state_dir()})에 쓸 수 없어 횟수 제한을 지킬 수 없다 — 매수를 막는다"]
 
-    state = State.load(state_dir(), now)
-    stopped = (config_dir() / STOP_FILE).exists()
+    try:
+        state = State.load(state_dir(), now)
+    except StateError as exc:
+        if any(counts_toward_limits(o) for o in orders):
+            return [f"횟수를 알 수 없어 매수를 막는다 — {exc}"]
+        state = State(path=state_dir())  # 매도·취소·정정은 횟수를 쓰지 않는다
+    stopped = is_stopped(config_dir())
     reasons: list[str] = []
     for order in orders:
         reasons += evaluate(order, config, now=now, stopped=stopped, orders_today=state.total,
@@ -150,15 +155,6 @@ def decide(event: dict, *, now: float | None = None) -> list[str]:
         if counts_toward_limits(order):
             state.record(order_key(order), order.code.upper(), now)  # 같은 호출 안의 다음 주문이 보게(저장 안 함)
     return reasons
-
-
-def _state_writable() -> bool:
-    d = state_dir()
-    try:
-        d.mkdir(parents=True, exist_ok=True)
-    except OSError:
-        return False
-    return os.access(d, os.W_OK)
 
 
 def record(event: dict, *, now: float | None = None) -> None:
@@ -204,6 +200,7 @@ def main(argv: list[str] | None = None) -> int:
             record(event)
         except Exception as exc:  # noqa: BLE001 — 기록 실패로 도구 결과를 망치지 않는다
             print(f"kiwoom-order-guard 경고: 매수 기록 실패 — {exc!r}", file=sys.stderr)
+            return 2  # Post 에서는 막지 않고 stderr 를 에이전트에게 보여 주기만 한다. 0 이면 아무도 못 본다
         return 0
     if not event:
         if _RAW_HINT.search(raw):

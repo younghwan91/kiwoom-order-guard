@@ -15,10 +15,9 @@ import sys
 import time
 from dataclasses import asdict
 
-from . import parse
+from . import hook, parse
 from .config import DEFAULT_TOML, INIT_MARKER, Config, config_dir, load_config, state_dir
-from .rules import evaluate
-from .state import STOP_FILE, State
+from .state import STOP_FILE, State, StateError, is_stopped
 
 __all__ = ["main"]
 
@@ -34,31 +33,18 @@ def _load_config() -> Config | None:
 
 def _check(command: str) -> int:
     event = {"tool_name": "Bash", "tool_input": {"command": command}}
-    now = time.time()
+    reasons = hook.decide(event)  # 훅과 같은 판정이어야 미리 보는 뜻이 있다
     try:
         orders = parse.orders_from_event(event)
-    except parse.Unparseable as exc:
-        print(f"차단(해석 불가): {exc}")
-        return 2
-    if not orders:
-        print("주문 아님 — 통과")
-        return 0
-    config = _load_config()
-    if config is None:
-        return 2
-    state = State.load(state_dir(), now)
-    stopped = (config_dir() / STOP_FILE).exists()
-    worst = 0
+    except parse.Unparseable:
+        orders = []
     for order in orders:
         print(json.dumps(asdict(order), ensure_ascii=False))
-        reasons = evaluate(order, config, now=now, stopped=stopped, orders_today=state.total,
-                           orders_by_code=state.by_code, recent=state.recent)
-        for r in reasons:
-            print(f"  차단: {r}")
-        if not reasons:
-            print("  통과")
-        worst = max(worst, 2 if reasons else 0)
-    return worst
+    for r in reasons:
+        print(f"차단: {r}")
+    if not reasons:
+        print("통과" if orders else "주문 아님 — 통과")
+    return 2 if reasons else 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -87,16 +73,20 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if a.cmd == "config":
         print(cfg_path)
-        print(cfg_path.read_text(encoding="utf-8") if cfg_path.exists() else "(없음 — 기본값 사용. `kog init`)")
+        print(cfg_path.read_text(encoding="utf-8-sig", errors="replace") if cfg_path.exists() else "(없음 — 기본값 사용. `kog init`)")
         config = _load_config()
         if config is None:
             return 2
         print(config)
         return 0
     if a.cmd == "status":
-        s = State.load(state_dir(), time.time())
+        print("비상정지: " + ("켜짐" if is_stopped(home) else "꺼짐"))
+        try:
+            s = State.load(state_dir(), time.time())
+        except StateError as exc:
+            print(exc)
+            return 2
         print(f"날짜 {s.date} · 오늘 매수 시도 {s.total}건 · 종목별 {s.by_code or '{}'}")
-        print("비상정지: " + ("켜짐" if (home / STOP_FILE).exists() else "꺼짐"))
         return 0
     if a.cmd == "stop":
         home.mkdir(parents=True, exist_ok=True)

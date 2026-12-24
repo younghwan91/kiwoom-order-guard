@@ -129,7 +129,7 @@ def test_powershell_and_monitor_run_shell_commands_too():
 
 def test_hooks_json_matches_every_shell_tool():
     hooks = json.loads((ROOT / "hooks/hooks.json").read_text(encoding="utf-8"))["hooks"]
-    for event in ("PreToolUse", "PostToolUse"):
+    for event in ("PreToolUse", "PostToolUse", "PostToolUseFailure"):
         tools = {t for group in hooks[event] for t in group["matcher"].split("|")}
         assert parse.SHELL_TOOLS - {"Monitor"} <= tools, event   # Monitor 는 Bash 매처가 함께 받는다
 

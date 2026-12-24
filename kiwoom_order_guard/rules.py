@@ -80,8 +80,8 @@ def evaluate(
         window = config.duplicate_window_sec
         if window > 0:
             for r in recent:
-                if r.key == key and now - r.at < window:
-                    reasons.append(f"같은 매수를 {now - r.at:.0f}초 전에 이미 냈다 — 반복 전송 의심")
+                if r.key == key and abs(now - r.at) < window:  # 시계가 뒤로 가도 반복은 반복이다
+                    reasons.append(f"같은 매수를 {max(0.0, now - r.at):.0f}초 전에 이미 냈다 — 반복 전송 의심")
                     break
         if config.max_orders_per_day and orders_today >= config.max_orders_per_day:
             reasons.append(f"오늘 매수 시도 {orders_today}건 — 하루 상한 {config.max_orders_per_day}건")

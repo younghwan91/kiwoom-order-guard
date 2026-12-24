@@ -53,17 +53,20 @@ See the [README](../README.en.md#inspection-rules--defaults) for a quick summary
   **Cancels** reduce risk and pass through.
 - **Orders are matched by command structure, not executable name.** After unquoting, it looks for `orders <write-cmd> … --confirm` and `order-preview`, so `$KW`, `ki''woomcli`, and `python -m kiwoom_cli` all undergo the same inspection.
 - **Unparseable orders are blocked**, including:
-  - Orders using stock names or variables (`$C`), or abbreviated flags (`--mark`)
+  - Orders using stock names or variables (`$C`), abbreviated flags (`--mark`), or leftover arguments that are not `--flag value` (`$ARGS`)
   - Orders inside loops, functions, `xargs`, `watch`, or `find -exec`
-  - Orders wrapped in `bash -c "…"`, `$( )`, or quotes
+  - Orders wrapped in `bash -c "…"`, `$( )`, or quotes, or piped into a shell (`echo … | bash`)
   The agent receives a reason instructing it to run with explicit ticker codes, one order at a time.
   Writing script files containing orders (`.sh`, `.py`, `.ps1`, etc.) is also blocked.
-- **Counts only track executed calls.** Recording happens in `PostToolUse`, so orders rejected by the human at the permission prompt are not counted.
+- **A price only counts for limit-type orders.** The plugin drops `--price` on market orders and sends them at market, so a market buy is blocked even when a price is given.
+- **Counts only track executed calls.** Recording happens in `PostToolUse` and `PostToolUseFailure`, so orders rejected by the human at the permission prompt are not counted.
+  Calls that time out or fail are counted, because the order may already have been sent.
   If a single call contains multiple orders, each earlier order is counted before evaluating the next.
 
 ## Inspected Order Paths
 
-Input shapes are taken directly from official specifications.
+Input shapes are taken directly from official specifications. Shell commands are inspected in Claude Code's `Bash`, `PowerShell` and `Monitor` tools alike.
+Buys sent through `Monitor` are blocked: no hook runs after it, so they could not be counted.
 
 | Path | When Inspected | Source |
 |---|---|---|
@@ -87,13 +90,15 @@ This hook is a seatbelt, not a vault.
   The official plugin docs note the same limitation.
 - **When the hook fails to start.** Without `uv` or Python 3.13, Claude Code passes failed hooks through rather than blocking.
   The official plugin behaves the same way.
+- **Orders sent at the same moment.** Counts and repeats are recorded after execution. Buys sent simultaneously by two sessions or subagents
+  do not see each other, and an order interrupted with Esc is not recorded.
 - **Cannot guarantee prevention of guard tampering.** Access to config/state directories, `kog resume`, disabling the plugin, and `disableAllHooks` are blocked,
   but string matching can be worked around by a determined agent. Account-level limits remain the true last line of defense.
 - **No market-price checks.** Previous close, price-limit bands, and deviation from current price are not in v0.1;
   they will not be added until quote response fields are verified against the live server.
 - **No risky-disclosure filtering.** Blocking halted, managed, or same-day rights-offering/CB-disclosure stocks is planned for the next release.
 - **When config cannot be read.** If the config file has a typo or is missing, buys and modifies are blocked, while cancels and sells pass through.
-  The blocklist is not applied in this state.
+  The blocklist is not applied in this state. A corrupted state file (the counts) also blocks buys only; `kog status` prints its path.
 - **Fail-safe false positives.** Order examples written inside heredoc documents are parsed and inspected as orders.
   Text-only commands such as `grep`, `echo`, `cat`, and `git` are exempted.
 - **Untested on real Windows hardware.** Only UTF-8 stdin reading has been verified in tests (simulating a cp949 locale).
@@ -105,7 +110,7 @@ This hook is a seatbelt, not a vault.
 | `kog init` / `kog config` | Create default config / Show config path and contents |
 | `kog status` | Today's buy attempt count and emergency stop state |
 | `kog stop` / `kog resume` | Enable / clear emergency stop (`resume` cannot be run by an agent) |
-| `kog check '<cmd>'` | Dry-run inspection of a single Bash command (no recording) |
+| `kog check '<cmd>'` | Dry run of a single Bash command with the same verdict as the hook (no recording) |
 
 Run directly without installing:
 
