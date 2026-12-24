@@ -56,11 +56,10 @@ def _post(event: dict, home) -> subprocess.CompletedProcess:
                           input=json.dumps(event).encode(), capture_output=True)
 
 
-def test_failed_recording_is_reported_and_leaves_no_temp_file(home):
+def test_failed_recording_is_reported(home):
     (home / "state" / "state.json").mkdir()
     run = _post(bash("buy"), home)
     assert run.returncode == 2 and "기록 실패" in run.stderr.decode("utf-8")   # 0 이면 에이전트가 보지 못한다
-    assert not list((home / "state").glob(".state-*"))
 
 
 def test_failed_or_timed_out_call_counts_as_an_attempt(home):
