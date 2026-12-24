@@ -25,7 +25,7 @@ from dataclasses import dataclass
 
 from .shell import Segment, ShellSyntaxError, split
 
-__all__ = ["SCRIPT_EXT", "SHELL_TOOLS", "Order", "Unparseable", "looks_like_order", "orderish_text", "orders_from_event"]
+__all__ = ["SCRIPT_EXT", "SHELL_TOOLS", "Order", "Unparseable", "is_stock_code", "looks_like_order", "orderish_text", "orders_from_event"]
 
 # 셸 명령을 tool_input.command 로 받는 도구. Monitor 도 Bash 매처의 PreToolUse 를 탄다(Claude Code 훅 문서).
 SHELL_TOOLS = {"Bash", "PowerShell", "Monitor"}
@@ -278,6 +278,12 @@ def _market(market: str | None, exchange: str, symbol: str) -> str:
     if _TICKER.match(symbol.upper()):
         return "overseas"
     raise Unparseable(f"국내·해외를 정할 수 없음(--market 없음, 종목 {symbol!r})")
+
+
+def is_stock_code(code: str) -> bool:
+    """주문의 종목과 맞을 수 있는 코드(국내·금 현물·해외 티커)인가. A005930 은 티커처럼 생겼지만 국내 단축코드다."""
+    return bool(_DOMESTIC_CODE.match(code) or _GOLD_CODE.match(code)
+                or (_TICKER.match(code) and not re.match(r"^A\d{6}$", code)))
 
 
 def _check_code(code: str, market: str) -> str:

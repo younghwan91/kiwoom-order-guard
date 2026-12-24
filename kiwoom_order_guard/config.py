@@ -7,31 +7,50 @@
 
 from __future__ import annotations
 
+import math
 import os
 import sys
 import tomllib
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 
+from .parse import is_stock_code
+
 __all__ = ["DEFAULT_TOML", "INIT_MARKER", "Config", "config_dir", "load_config", "state_dir"]
 
 INIT_MARKER = "initialized"
+_MAX_WINDOW_SEC = 86_400  # 최근 매수를 하루치만 보관한다(state.KEEP_RECENT_SEC)
+
+
+def _guard_home() -> Path | None:
+    """`~` 와 상대 경로는 홈 기준으로 푼다. 훅과 `kog` 는 실행 폴더가 달라 그대로 쓰면 서로 다른 곳을 본다."""
+    env = os.environ.get("KIWOOM_ORDER_GUARD_HOME")
+    if not env:
+        return None
+    path = Path(env)
+    return path if path.is_absolute() else Path.home() / path.expanduser()  # 홈을 모르는 환경에서도 절대 경로는 된다
+
+
+def _base(variable: str, *default: str) -> Path:
+    """비었거나 상대 경로면 홈 아래 기본값(XDG 규격: 상대 경로는 무시한다)."""
+    value = Path(os.environ.get(variable) or "")
+    return value if value.is_absolute() else Path.home().joinpath(*default)
 
 
 def config_dir() -> Path:
-    if env := os.environ.get("KIWOOM_ORDER_GUARD_HOME"):
-        return Path(env)
+    if home := _guard_home():
+        return home
     if sys.platform == "win32":
-        return Path(os.environ.get("APPDATA", Path.home())) / "kiwoom-order-guard"
-    return Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "kiwoom-order-guard"
+        return _base("APPDATA") / "kiwoom-order-guard"
+    return _base("XDG_CONFIG_HOME", ".config") / "kiwoom-order-guard"
 
 
 def state_dir() -> Path:
-    if env := os.environ.get("KIWOOM_ORDER_GUARD_HOME"):
-        return Path(env) / "state"
+    if home := _guard_home():
+        return home / "state"
     if sys.platform == "win32":
-        return Path(os.environ.get("LOCALAPPDATA", Path.home())) / "kiwoom-order-guard" / "state"
-    return Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state")) / "kiwoom-order-guard"
+        return _base("LOCALAPPDATA") / "kiwoom-order-guard" / "state"
+    return _base("XDG_STATE_HOME", ".local", "state") / "kiwoom-order-guard"
 
 
 @dataclass(frozen=True)
@@ -64,7 +83,7 @@ max_qty = 1000                 # 1건 수량 상한
 apply_caps_to_sell = false     # true 면 매도에도 금액·수량 상한
 allow_market_buy = false       # 시장가류 매수 허용 여부(금액을 미리 알 수 없다)
 allow_market_sell = true
-duplicate_window_sec = 120     # 같은 매수(종목·수량·단가) 반복 차단 시간(0 = 끔)
+duplicate_window_sec = 120     # 같은 매수(종목·수량·단가) 반복 차단 시간(초, 0 = 끔, 최대 86400)
 max_orders_per_day = 20        # 하루 매수 시도 상한(0 = 끔)
 max_orders_per_code = 5        # 종목당 하루 매수 시도 상한(0 = 끔)
 max_notional_usd = 1000.0      # 해외 지정가 1건 상한(USD, 0 = 해외 신규 매수 차단)
@@ -80,9 +99,13 @@ def _coerce(name: str, value: object, default: object, path: Path) -> object:
         return ValueError(f"{name} 의 형식이 틀림({type(value).__name__}) — {path}")
 
     if isinstance(default, frozenset):
-        if not isinstance(value, list) or not all(isinstance(v, str | int) for v in value):
+        if not isinstance(value, list) or not all(isinstance(v, str | int) and not isinstance(v, bool) for v in value):
             raise bad()
-        return frozenset(str(v).strip().upper() for v in value)
+        codes = frozenset(str(v).strip().upper() for v in value)
+        if wrong := sorted(c for c in codes if not is_stock_code(c)):
+            # 어떤 주문과도 맞지 않는 값은 조용히 안 걸린다(005930 을 5930·A005930·삼성전자로 적은 경우)
+            raise ValueError(f'{name} 에 종목코드가 아닌 값: {", ".join(wrong)} — "005930" 처럼 적는다 ({path})')
+        return codes
     if isinstance(default, bool):
         if not isinstance(value, bool):
             raise bad()
@@ -90,9 +113,11 @@ def _coerce(name: str, value: object, default: object, path: Path) -> object:
     if isinstance(default, int):
         if isinstance(value, bool) or not isinstance(value, int) or value < 0:
             raise bad()
+        if name == "duplicate_window_sec" and value > _MAX_WINDOW_SEC:
+            raise ValueError(f"{name} 는 {_MAX_WINDOW_SEC}(하루)까지 — {path}")
         return value
     if isinstance(default, float):
-        if isinstance(value, bool) or not isinstance(value, int | float) or value < 0:
+        if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value) or value < 0:
             raise bad()
         return float(value)
     raise bad()
@@ -101,12 +126,16 @@ def _coerce(name: str, value: object, default: object, path: Path) -> object:
 def load_config(path: Path | None = None) -> Config:
     """없으면 기본값. 오타·형식 오류는 ValueError — 조용히 무시하면 사람이 건 한도가 안 걸린다."""
     path = path or config_dir() / "config.toml"
-    if not path.exists():
-        if (state_dir() / INIT_MARKER).exists():
-            raise ValueError(f"설정 파일이 사라졌다({path}) — 사람이 `kog init` 으로 다시 만든다")
-        return Config()
     try:
-        data = tomllib.loads(path.read_text(encoding="utf-8"))
+        text = path.read_text(encoding="utf-8-sig")  # Windows 편집기가 붙이는 BOM
+    except FileNotFoundError:
+        if path.is_symlink() or (state_dir() / INIT_MARKER).exists():
+            raise ValueError(f"설정 파일이 사라졌다({path}) — 사람이 `kog init` 으로 다시 만든다") from None
+        return Config()
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"설정 파일이 UTF-8 이 아님 — UTF-8 로 다시 저장한다 ({path})") from exc
+    try:
+        data = tomllib.loads(text)
     except tomllib.TOMLDecodeError as exc:
         raise ValueError(f"설정 파일 문법 오류 — {exc} ({path})") from exc
     default = Config()
