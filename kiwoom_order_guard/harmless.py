@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 
-from .shell import Segment, is_text_only, program, substitutes
+from .shell import Segment, program, substitutes
 
 __all__ = ["is_harmless"]
 
@@ -25,16 +25,23 @@ _PURE = {"grep", "egrep", "fgrep", "echo", "cat", "head", "tail", "wc", "ls", "s
 # 여기 맞는 인자가 있으면 무해하지 않은 것
 _UNLESS = {
     "rg": re.compile(r"--pre|--hostname-bin|-\w*z|--search-zip"),
-    "ag": re.compile(r"--pager"),
     "diff": re.compile(r"--output"),
     "printf": re.compile(r"-v"),
     "sort": re.compile(r"-\w*[oT]|--[octf]"),
     "tree": re.compile(r"-\w*[oR]|--output"),
     "find": re.compile(r"-(?:delete|exec|ok|fprint|fls)"),
-    "git": re.compile(r"--output|--ext-diff|--textconv|--exec|--upload-pack|--receive-pack|--template|-O|--open"),
-    "gh": re.compile(r"-[ODo]|--output|--dir|--clobber|--web|-w$|--editor|-e$"),
 }
 _GIT = {"commit", "log", "diff", "grep", "show", "blame", "tag", "status", "notes", "add", "push"}
+# git 은 긴 플래그를 줄여 쓸 수 있어(--exe=, --outp=) 막을 것 대신 되는 것을 적는다
+_GIT_LONG = {
+    "all", "amend", "author", "branch", "cached", "color", "count", "date", "decorate", "diff-filter", "dry-run", "fixed-strings",
+    "follow", "force-with-lease", "format", "graph", "grep", "ignore-case", "line-number", "max-count", "message", "name-only",
+    "name-status", "no-color", "no-edit", "no-merges", "numstat", "oneline", "patch", "porcelain", "pretty", "quiet", "reverse",
+    "set-upstream", "short", "shortstat", "signoff", "since", "staged", "stat", "tags", "trailer", "until", "verbose", "word-diff",
+}
+_GH = {("pr", "create"), ("pr", "view"), ("pr", "list"), ("pr", "edit"), ("pr", "comment"), ("pr", "diff"), ("pr", "checks"),
+       ("pr", "status"), ("issue", "create"), ("issue", "view"), ("issue", "list"), ("issue", "edit"), ("issue", "comment"),
+       ("repo", "view"), ("search", "code"), ("search", "issues"), ("search", "prs")}
 _SED_PRINT = re.compile(r"^(?:\d+|\$|/[^/]*/)(?:,(?:\d+|\$|/[^/]*/))?p$")
 _SIMPLE_FLAG = re.compile(r"^-[afinprRv]+$")
 
@@ -65,14 +72,20 @@ def _command(words: list[str], writable: Callable[[str], bool]) -> bool:
     operands = [a for a in args if not a.startswith("-")]
     if head in _UNLESS and any(_UNLESS[head].match(a) for a in args):
         return False
+    if "/" in words[0] and not words[0].startswith(("/bin/", "/usr/bin/")):
+        return False   # ./cat 은 우리가 아는 cat 이 아니다
     if head == "git":
-        return bool(args) and args[0] in _GIT
+        return bool(args) and args[0] in _GIT and all(
+            a[2:].partition("=")[0] in _GIT_LONG if a.startswith("--") and a != "--" else not re.match(r"-[^-]*O", a)
+            for a in args[1:])
+    if head == "gh":
+        return tuple(args[:2]) in _GH and not any(re.match(r"--web|--editor|-[we]$", a) for a in args)
     if head in _PURE or head in _UNLESS:
-        return head != "gh" or (is_text_only(words) and not {"download", "clone", "checkout"} & set(args[:2]))
+        return True
     if head == "kog":
         return args[:1] in (["check"], ["status"], ["config"], ["stop"])
     if head == "uniq":
-        return len(operands) <= 1
+        return len(operands) + args.count("-") <= 1
     if head == "sed":
         return len(args) >= 2 and args[0] == "-n" and bool(_SED_PRINT.match(args[1])) and args[2:] == operands[1:]
     if re.fullmatch(r"python[\d.]*", head):

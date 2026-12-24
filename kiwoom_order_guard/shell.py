@@ -18,7 +18,8 @@ _TEXT_ONLY = {"grep", "egrep", "fgrep", "rg", "ag", "echo", "printf", "cat", "le
 # git·gh 는 인자를 명령으로 실행하는 형태가 있다(git -c alias.x='!…', rebase --exec, bisect run, gh alias)
 _GIT_TEXT = {"commit", "log", "diff", "grep", "show", "blame", "tag", "status", "notes", "add", "push", "fetch", "pull",
              "branch", "switch", "checkout", "stash", "merge", "remote", "reset", "restore", "revert", "cherry-pick"}
-_GIT_RUNS = re.compile(r"--exec|--ext-diff|--upload-pack|--receive-pack|--open-files|-O")
+# 긴 플래그는 줄여 쓸 수 있고(--exe=), 짧은 플래그는 묶을 수 있다(-nO)
+_GIT_RUNS = re.compile(r"--(?:ex(?:e|=|$)|ext-|up(?:l|=|$)|rece|op)|-[A-Za-z]*O")
 _GH_TEXT = {"pr", "issue", "release", "repo", "run", "search", "api", "workflow", "gist", "label", "browse", "status"}
 # 파이프로 받은 글자를 실행하는 명령
 _SHELLS = r"sh|bash|zsh|dash|ksh|fish|pwsh|powershell|iex|invoke-expression|eval|source|xargs|parallel"
@@ -34,6 +35,7 @@ _PLAIN = re.compile(r"[^\s'\"\\`$#<>&;|(){}]+")
 # "$(cat <<'EOF' … EOF)" — 따옴표 친 heredoc 을 그대로 내보낼 뿐이다(Claude Code 가 커밋 메시지를 쓰는 형태).
 # 이스케이프를 풀기 전의 원문에만 쓴다. 푼 뒤에는 `x\` 다음 줄의 끝 표시나 `\$(` 를 구별할 수 없다.
 _LITERAL_CAT = re.compile(r"\$\(cat <<'(\w+)'\n((?:(?![ \t]*\1[ \t]*\r?\n)[^\n]*\n)*)\1\n[ \t]*\)")
+_CAT_REPLACED = re.compile(r"\bfunction\s+cat\b|\bcat\s*=|\bPATH\+?=")
 _MAX_DEPTH = 40
 
 
@@ -94,7 +96,7 @@ def is_text_only(words: list[str]) -> bool:
 
 
 def split(command: str, *, powershell: bool = False) -> list[Segment]:
-    tokens = _Lexer(command, powershell).run()
+    tokens = _Lexer(command, powershell, trusts_cat=not _CAT_REPLACED.search(command)).run()
     segments = [Segment()]
     open_groups: list[int] = []
     for i, tok in enumerate(tokens):
@@ -151,8 +153,10 @@ def _trace_pipes(segments: list[Segment]) -> None:
 
 
 class _Lexer:
-    def __init__(self, text: str, powershell: bool, *, depth: int = 0, expands: bool = False) -> None:
+    def __init__(self, text: str, powershell: bool, *, depth: int = 0, expands: bool = False,
+                 trusts_cat: bool = True) -> None:
         self.text = text
+        self.trusts_cat = trusts_cat      # cat 을 함수·별칭·PATH 로 바꿔 놓지 않았다
         self.depth = depth                # 겹친 따옴표·$( )·heredoc. 끝없이 겹치면 읽기를 그만둔다
         self.expands = expands            # heredoc 본문: 주석처럼 보여도 $( ) 는 실행된다
         self.ps = powershell
@@ -203,6 +207,8 @@ class _Lexer:
                 if self.expands and re.search(r"\$\(|`", text[i:end]):
                     self.out += [text[i:end], _Op("\n")]
                 i = end
+            elif self.ps and text.startswith("<#", i):
+                raise ShellSyntaxError("블록 주석이 든 명령은 해석하지 않는다")
             elif ch in "<>" or text.startswith("&>", i):
                 i = self._redirected(i + (ch == "&"))
             elif self.ps and ch in "{}":
@@ -289,14 +295,15 @@ class _Lexer:
         if self.depth >= _MAX_DEPTH:
             raise ShellSyntaxError("명령이 너무 깊게 겹침")
         try:
-            self.out += _Lexer(body, self.ps, depth=self.depth + 1, expands=expands).run()
+            self.out += _Lexer(body, self.ps, depth=self.depth + 1, expands=expands,
+                               trusts_cat=self.trusts_cat).run()
         except ShellSyntaxError:
             self.out.append(body)  # 셸 문법이 아닌 글(don't …) — 통째로 한 단어. 주문이 들었는지는 호출부가 본다
         self.out.append(_Op("\n"))
 
     def _literal_cats(self, body: str) -> str:
         """큰따옴표 안의 ``$(cat <<'EOF' … )`` 를 셸이 펼치지 않는 글로 바꾼다. 글 자체는 남겨 호출부가 본다."""
-        if self.ps or "$(cat <<'" not in body:
+        if self.ps or not self.trusts_cat or "$(cat <<'" not in body:
             return body
         out, i = [], 0
         while i < len(body):
@@ -316,7 +323,7 @@ class _Lexer:
         return "".join(out)
 
     def _nested_end(self, body: str, i: int) -> int:
-        return _Lexer(body, self.ps, depth=self.depth)._skip_nested(i + 1)
+        return _Lexer(body, self.ps, depth=self.depth, trusts_cat=self.trusts_cat)._skip_nested(i + 1)
 
     def _unescape(self, body: str) -> str:
         if self.ps:
@@ -358,7 +365,7 @@ class _Lexer:
         self.depth += 1
         if self.depth > _MAX_DEPTH:
             raise ShellSyntaxError("명령이 너무 깊게 겹침")
-        if not self.ps and (m := _LITERAL_CAT.match(self.text, i - 1)):
+        if self.trusts_cat and not self.ps and (m := _LITERAL_CAT.match(self.text, i - 1)):
             self.depth -= 1
             return m.end()   # 본문의 따옴표(don't)는 짝을 맞추지 않는다
         level = 0

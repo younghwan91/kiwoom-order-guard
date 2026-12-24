@@ -135,7 +135,8 @@ def readable_part(path: Path | None = None) -> Config:
     for f in fields(Config):
         value = data.get(f.name)
         if f.name == "blocklist" and isinstance(value, list):
-            value = [v for v in value if isinstance(v, str) and is_stock_code(v.strip().upper())]
+            value = [v for v in value if isinstance(v, str | int) and not isinstance(v, bool)
+                     and is_stock_code(str(v).strip().upper())]
         try:
             if value is not None:
                 kept[f.name] = _coerce(f.name, value, getattr(default, f.name), path)

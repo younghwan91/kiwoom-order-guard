@@ -75,10 +75,15 @@ _DRIVE_PATH = re.compile(r"\b[A-Za-z]:\\[^\s'\"]*")
 _CD = {"cd", "pushd", "set-location"}
 _HOME_VARS = re.compile(r"^(?:~(?=$|[/\\])|\$HOME\b|\$\{HOME\}|\$env:USERPROFILE\b|%USERPROFILE%)", re.IGNORECASE)
 _HOME_ANYWHERE = re.compile(r"~(?=/)|\$home\b|\$\{home\}|\$env:userprofile\b|%userprofile%")
-_MCP_READ = re.compile(r"^(?:read|get|list|search|stat|info|tree|view|find)(?:_|$)")
-_MCP_WRITE = re.compile(r"(?:^|_)(?:write|create|edit|update|replace|delete|remove|move|rename|copy|set|save|put|run|exec\w*)(?:_|$)")
+_MCP_READ = re.compile(
+    r"^(?:read|get|list|search|stat|info|tree|view|find)"
+    r"(?:_(?:text|media|multiple|allowed|file|files|info|content|contents|directory|directories|dir|dirs|tree|path|paths"
+    r"|code|issue|issues|pull|request|requests|commit|commits|repository|repositories))*$")
+# 받은 글을 실행할 수 있는 도구(서버 이름까지 본다)
+_MCP_RUNS = re.compile(r"exec|eval|run|shell|term|tmux|ssh|repl|python|query|send|type|keys|input")
 # 사람이 읽는 글이 들어가는 필드 / 파일 본문. 뒤의 것은 어느 파일인지 함께 적혀 있을 때만 글로 본다
 _PROSE = {"title", "body", "message", "description", "comment", "subject", "summary", "query", "prompt"}
+_FILE_KEYS = {"path", "file_path", "filepath", "filename", "file", "uri"}
 _CONTENT = {"content", "contents", "text", "new_string", "old_string", "new_text", "old_text", "newtext", "oldtext",
             "new_str", "old_str"}
 _PATH_KEY = re.compile(r"path|file|dir|source|dest|target|uri", re.IGNORECASE)
@@ -97,7 +102,7 @@ def touches_guard(event: dict) -> str | None:
     if name in SHELL_TOOLS:
         return _shell(str(tool_input.get("command") or ""), cwd, powershell=name == "PowerShell")
     if name.startswith("mcp__"):
-        return _mcp(name.rsplit("__", 1)[-1].lower(), tool_input, cwd)
+        return _mcp(name.lower(), tool_input, cwd)
     return None
 
 
@@ -237,7 +242,8 @@ def _shell(command: str, cwd: str, *, powershell: bool = False, depth: int = 0) 
 
 
 def _turns_plugin_off(folded: str) -> bool:
-    return any((m := _PLUGIN_OFF.search(line)) and _OUR_PLUGIN.search(line, m.end()) for line in folded.split("\n"))
+    m = _PLUGIN_OFF.search(folded)
+    return bool(m and _OUR_PLUGIN.search(folded, m.end()))
 
 
 def _mentions_guard(text: str) -> bool:
@@ -331,33 +337,38 @@ def _strings(value: object, key: str = "") -> Iterator[tuple[str, str]]:
         yield key, value
     elif isinstance(value, dict):
         for k, v in value.items():
+            if key:   # {"files": {"…/config.toml": "…"}} 처럼 경로가 키로 온다
+                yield key, str(k)
             yield from _strings(v, str(k))
     elif isinstance(value, list):
         for v in value:
             yield from _strings(v, key)
 
 
-def _mcp(action: str, tool_input: dict, cwd: str) -> str | None:
+def _mcp(tool: str, tool_input: dict, cwd: str) -> str | None:
     """알려진 읽기가 아니면 모든 필드를 본다. 사람이 읽는 글과, 어느 파일인지 적힌 본문만 예외다."""
-    reads = bool(_MCP_READ.search(action)) and not _MCP_WRITE.search(action)
-    fields = list(_strings(tool_input))
-    names_file = any(_PATH_KEY.search(k) for k, _ in fields)
-    if not reads and any(
-            _mentions_guard(v) for k, v in fields
-            if k.lower() not in _PROSE and k.lower() not in COMMAND_KEYS
-            and not (names_file and k.lower() in _CONTENT)):
+    server, _, action = tool.rpartition("__")
+    fields = [(k.lower(), v) for k, v in _strings(tool_input)]
+    cwd = str(tool_input.get("cwd") or tool_input.get("workdir") or cwd)
+    reads = bool(_MCP_READ.match(action))
+    runs = bool(_MCP_RUNS.search(f"{server}_{action}"))
+    names_file = any(k in _FILE_KEYS for k, _ in fields)
+
+    command = "\n".join(" ".join(v for k, v in fields if k == key) for key in COMMAND_KEYS).strip()
+    if command and (reason := _shell(command, cwd)):
+        return reason
+    others = [v for k, v in fields if k not in COMMAND_KEYS
+              and not (reads and _PATH_KEY.search(k))
+              and not (k in _PROSE and not runs)
+              and not (k in _CONTENT and names_file and not runs)]
+    if _mentions_guard("\n".join(others)) or (not _mentions_guard(command) and _mentions_guard(" ".join([command, *others]))):
         return _HUMAN
-    for key, value in fields:
-        if key.lower() in COMMAND_KEYS:
-            if reason := _shell(value, cwd):
-                return reason
-        elif _PATH_KEY.search(key) and not reads:
-            path = value.removeprefix("file://")
-            if _is_protected(path, cwd):
-                return _HUMAN
-            body = "\n".join(v for _, v in fields)
-            if _SETTINGS.search(_fold(path)) and _loosens(body):
-                return _HUMAN
-            if _settings_with_guard(path, cwd) and not _ENABLED.search(str(tool_input.get("content") or "")):
-                return _SETTINGS_BY_SHELL
+    if reads:
+        return None
+    body = "\n".join(v for _, v in fields)
+    for path in (v.removeprefix("file://") for k, v in fields if _PATH_KEY.search(k)):
+        if _is_protected(path, cwd) or (_SETTINGS.search(_fold(path)) and _loosens(body)):
+            return _HUMAN
+        if _settings_with_guard(path, cwd) and not _ENABLED.search(str(tool_input.get("content") or "")):
+            return _SETTINGS_BY_SHELL
     return None

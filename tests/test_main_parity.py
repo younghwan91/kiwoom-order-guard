@@ -167,3 +167,78 @@ def test_reading_and_text_still_pass(command):
 ])
 def test_mcp_reading_and_writing_about_the_guard_pass(tool, tool_input):
     assert hook.decide({"tool_name": tool, "tool_input": tool_input}) == []
+
+
+LITERAL = "$(cat <<'EOF'\nX\nEOF\n)"
+
+
+@pytest.mark.parametrize("template", [
+    "echo 'X' | tee /tmp/log | while read l; do eval \"$l\"; done",
+    "echo 'X' > /tmp/x; while read l; do eval \"$l\"; done < /tmp/x",
+    "echo 'X' > /tmp/x; for i in 1 2; do sh /tmp/x; done",
+    f'function cat {{ sh; }}; git commit -m "{LITERAL}"',
+    f'PATH=/tmp/bin:$PATH; git commit -m "{LITERAL}"',
+    "git grep -nO'X #' x", "git grep --op='X' x", "git push --exe='X' /x", "git push --receive-p='X' /x",
+    "git fetch --upload-pa='X' /x",
+])
+@pytest.mark.parametrize("payload", [ORDER, "kog resume"], ids=["order", "resume"])
+def test_second_round_of_hidden_commands_is_blocked(template, payload):
+    assert run(template.replace("X", payload))
+
+
+@pytest.mark.parametrize("command", [
+    f"cat /tmp/a | uniq - {F}", "ag --pag='kog resume' x", f"./cat {F}", f"/tmp/ls {F}",
+    f"gh repo fork a/b --clone -- {CFG}", f"cd {CFG} && gh release -R a/b download v1 -p config.toml",
+    "xargs claude plugin disable <<EOF\nkiwoom-order-guard@x\nEOF",
+    "while read p; do claude plugin disable $p; done <<EOF\nkiwoom-order-guard@x\nEOF",
+])
+def test_second_round_of_loosening_is_blocked(command):
+    assert run(command)
+
+
+def test_a_powershell_block_comment_does_not_hide_the_rest():
+    assert run(f"cat {F} <# x #>; Remove-Item {F}", "PowerShell")
+
+
+@pytest.mark.parametrize(("tool", "tool_input"), [
+    ("mcp__shell__run", {"command": "sed", "args": ["-i", "/kiwoom-order-guard/d", SETTINGS]}),
+    ("mcp__shell__run", {"command": ["sed", "-i", "/kiwoom-order-guard/d", SETTINGS]}),
+    ("mcp__shell__run", {"command": "rm", "args": ["-rf", "~/.config/*/STOP"]}),
+    ("mcp__shell__run", {"command": "rm */STOP", "cwd": "~/.config"}),
+    ("mcp__shell__run", {"command": "kiwoomcli", "args": ORDER.split()[1:]}),
+    ("mcp__tmux__send_text", {"target": "0", "text": "kog resume"}),
+    ("mcp__term__write", {"workdir": "/x", "text": "kog resume"}),
+    ("mcp__fs__write_files", {"files": {F: "a"}}),
+    ("mcp__py__exec", {"query": f"os.remove('{F}')"}),
+    ("mcp__x__exec", {"body": f"rm {F}"}),
+    ("mcp__tmux__send", {"message": "kog resume"}),
+    ("mcp__fs__find_and_modify", {"path": F}), ("mcp__fs__read_and_clear", {"path": F}),
+    ("mcp__fs__view_patch", {"path": F}), ("mcp__x__get", {"code": f"rm {F}"}),
+])
+def test_second_round_of_mcp_calls_is_blocked(tool, tool_input):
+    assert hook.decide({"tool_name": tool, "tool_input": tool_input})
+
+
+def test_numeric_codes_in_a_partly_broken_blocklist_still_count(home):
+    folder = home / ".config" / "kiwoom-order-guard"
+    folder.mkdir(parents=True)
+    (folder / "config.toml").write_text('blocklist = [207940, "삼성전자"]\n', encoding="utf-8")
+    assert run(SELL.replace("005930", "207940"))
+
+
+@pytest.mark.parametrize("command", [
+    'python -m kw_runtime.cli order-preview --kind cancel --order-id "$ID"',
+    'python -m kw_runtime.cli order-preview --kind cancel --order-id "$ID" --exchange $EX',
+    'kiwoomcli domestic orders cancel --order-id "$ID" --code 005930 --qty 1 --confirm',
+])
+def test_a_cancel_may_take_its_fields_from_variables(command):
+    assert run(command) == []
+
+
+@pytest.mark.parametrize(("tool", "tool_input"), [
+    ("mcp__fs__read_text_file", {"path": F}), ("mcp__fs__list_directory", {"path": CFG}),
+    ("mcp__fs__get_file_info", {"path": F}), ("mcp__shell__run", {"command": f"cat {F}", "cwd": "/work"}),
+    ("mcp__fs__edit_file", {"path": "/work/README.md", "edits": [{"oldText": "a", "newText": "kog resume"}]}),
+])
+def test_ordinary_mcp_calls_pass(tool, tool_input):
+    assert hook.decide({"tool_name": tool, "tool_input": tool_input}) == []

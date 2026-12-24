@@ -131,8 +131,12 @@ def _command(event: dict) -> str:
     tool_input = event.get("tool_input")
     if not isinstance(tool_input, dict):
         return ""
-    keys = COMMAND_KEYS if str(event.get("tool_name") or "").startswith("mcp__") else ("command",)
-    values = [tool_input.get(k) or "" for k in keys]
+    if not str(event.get("tool_name") or "").startswith("mcp__"):
+        return str(tool_input.get("command") or "")
+    values = [tool_input.get(k) or "" for k in COMMAND_KEYS]
+    args = tool_input.get("args") or tool_input.get("arguments")
+    if isinstance(args, list):   # {"command": "kiwoomcli", "args": ["domestic", …]}
+        values = [f"{' '.join(map(str, v)) if isinstance(v, list) else v} {' '.join(map(str, args))}" for v in values if v]
     return "\n".join(" ".join(map(str, v)) if isinstance(v, list) else str(v) for v in values).strip("\n")
 
 
@@ -145,7 +149,7 @@ def _joined(event: dict) -> str:
 def _from_segments(segments: list[Segment]) -> list[Order]:
     orders: list[Order] = []
     live = [s for s in segments if not is_text_only(command_words(s.words))]
-    live_order = any(orderish_text(" ".join(s.words)) for s in live)
+    any_order = any(orderish_text(" ".join(s.words)) for s in segments)   # echo 한 글을 뒤의 반복문이 실행할 수 있다
     stored = any(_STORED.search(_SQUASH.sub("", " ".join(s.words))) for s in live)
     if any(t.lower().endswith(SCRIPT_EXT) for s in segments for t in _files_written(s)) and any(
             orderish_text(" ".join(s.words)) for s in segments):
@@ -174,7 +178,7 @@ def _from_segments(segments: list[Segment]) -> list[Order]:
             continue
         repeats = bool(words) and (words[0].lower() in _LOOP_HEADS or words[0] == "%"
                                    or bool(_LOOP_ANY.intersection(w.lower() for w in words)))
-        if repeats and (live_order or _mentions_order(words)):
+        if repeats and (_mentions_order(words) or (any_order and not _xargs_reads(words))):
             raise Unparseable("반복문·xargs·find -exec 안의 주문은 보지 않는다 — 주문은 한 건씩 단독 명령으로")
         order = _from_words(words)
         if order is not None:
@@ -197,6 +201,16 @@ def _files_written(seg: Segment) -> list[str]:
     return seg.outputs + ([w for w in words[1:] if not w.startswith("-")] if program(words) == "tee" else [])
 
 
+def _xargs_reads(words: list[str]) -> bool:
+    """``xargs wc -l``: 받은 이름을 읽기만 한다."""
+    if program(words) != "xargs":
+        return False
+    rest = words[1:]
+    while rest and rest[0].startswith("-"):
+        rest = rest[1:]
+    return is_text_only(rest)
+
+
 def _mentions_order(words: list[str]) -> bool:
     """--confirm 은 표준입력으로 들어올 수 있으니(xargs) 주문 명령 이름만 본다."""
     return bool(re.search(rf"\borders\s+{_WRITE}|\bexchange\s+request\b", " ".join(words)))
@@ -214,7 +228,8 @@ def _from_words(seg: list[str]) -> Order | None:
             return None
         flags, extra = _flags(rest, allowed=_PLUGIN_FLAGS)
         _reject_extra(extra)
-        _reject_variables(flags)
+        if flags.get("kind") != "cancel":
+            _reject_variables(flags)
         return _from_plugin(flags)
     for i in range(len(seg) - 2):
         market, group, action = seg[i], seg[i + 1], seg[i + 2]
