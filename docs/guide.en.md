@@ -89,8 +89,8 @@ This hook is a seatbelt, not a vault.
   - Manual orders clicked by a human in the Trading Surface UI
 - **Outside Claude Code.** Hooks only run in Claude Code; MCP calls from Claude Desktop, Codex, or Cursor pass through.
   The official plugin docs note the same limitation.
-- **When the hook fails to start.** Without `uv` or Python 3.13, Claude Code passes failed hooks through rather than blocking.
-  The official plugin behaves the same way.
+- **When the hook fails to start.** Without `uv`, or when the hook times out, Claude Code lets the call through. The official plugin behaves the same way.
+  If `uv` is present but Python 3.13 cannot be found or downloaded (offline), every tool the hook covers is blocked; run `uv python install 3.13`.
 - **Orders sent at the same moment.** Counts and repeats are recorded after execution. Buys sent simultaneously by two sessions or subagents
   do not see each other, and an order interrupted with Esc is not recorded.
 - **Cannot guarantee prevention of guard tampering.** Writing or deleting the config/state directories or the installed plugin copy, `kog resume`, disabling the plugin, and `disableAllHooks` are blocked,
@@ -119,6 +119,13 @@ Run directly without installing:
 ```bash
 uvx --from git+https://github.com/younghwan91/kiwoom-order-guard kog init     # Create default config file
 uvx --from git+https://github.com/younghwan91/kiwoom-order-guard kog config   # Show config path and contents
+```
+
+The installed plugin only updates when its version changes. To get a new version:
+
+```bash
+claude plugin marketplace update kiwoom-order-guard
+claude plugin update kiwoom-order-guard@kiwoom-order-guard
 ```
 
 ## Development

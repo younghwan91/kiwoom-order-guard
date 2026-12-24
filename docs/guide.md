@@ -90,8 +90,8 @@ flowchart LR
   - 사람이 Trading Surface 화면에서 직접 누른 주문
 - **Claude Code 밖.** 훅은 Claude Code 에서만 돈다. Claude Desktop·Codex·Cursor 의 MCP 호출은 지나간다.
   공식 플러그인 문서도 같은 한계를 적어 두었다.
-- **훅이 아예 못 뜰 때.** `uv` 나 Python 3.13 이 없으면 Claude Code 는 실패한 훅을 막지 않고 통과시킨다.
-  공식 플러그인도 같다.
+- **훅이 아예 못 뜰 때.** `uv` 가 없거나 훅이 시간 초과하면 Claude Code 는 막지 않고 통과시킨다. 공식 플러그인도 같다.
+  반대로 `uv` 는 있는데 Python 3.13 을 구하지 못하면(오프라인) 훅이 도는 도구가 모두 막힌다. `uv python install 3.13` 으로 푼다.
 - **동시에 나가는 주문.** 횟수와 반복은 실행이 끝난 뒤 기록한다. 두 세션이나 서브에이전트가 같은 순간에 낸 매수는
   서로를 보지 못하고, 실행 중에 Esc 로 끊은 주문은 기록되지 않는다.
 - **가드 끄기를 끝까지 막지는 못한다.** 설정·상태 폴더와 설치된 플러그인 사본을 쓰거나 지우는 것, `kog resume`, 플러그인 비활성화, `disableAllHooks` 는 막는다.
@@ -120,6 +120,13 @@ flowchart LR
 ```bash
 uvx --from git+https://github.com/younghwan91/kiwoom-order-guard kog init     # 기본 설정 파일 생성
 uvx --from git+https://github.com/younghwan91/kiwoom-order-guard kog config   # 설정 위치·내용 확인
+```
+
+설치한 플러그인은 버전이 바뀔 때만 갱신된다. 새 버전 받기:
+
+```bash
+claude plugin marketplace update kiwoom-order-guard
+claude plugin update kiwoom-order-guard@kiwoom-order-guard
 ```
 
 ## 개발

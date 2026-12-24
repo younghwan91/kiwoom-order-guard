@@ -65,7 +65,7 @@ uvx --from git+https://github.com/younghwan91/kiwoom-order-guard kog init
 이 훅은 안전벨트지 금고가 아닙니다.
 
 - **훅을 거치지 않는 호출**: 이미 있는 스크립트 실행(`bash o.sh`), 파이썬 REST 직접 호출, 런타임 HTTP 직접 `POST`, Trading Surface 수동 주문은 보지 않습니다.
-- **Claude Code 밖과 기동 실패**: Claude Desktop·Codex·Cursor의 MCP 호출과 `uv`·Python 3.13 누락으로 훅이 뜨지 않는 경우는 통과합니다.
+- **Claude Code 밖과 기동 실패**: Claude Desktop·Codex·Cursor의 MCP 호출과 `uv`가 없어 훅이 뜨지 않는 경우는 통과합니다.
 - **시세·위험 공시 미지원**: 전일 종가·가격제한폭 괴리, 거래정지·관리종목·유상증자·CB 공시 종목 필터링은 아직 없습니다.
 - **가드 우회와 설정 오류**: 문자열 검사 기반의 설정 보호는 의도적인 우회를 완전히 막지 못하며, 설정 파일 오류·누락 시에는 매수·정정만 막고 취소·매도는 통과시킵니다.
 

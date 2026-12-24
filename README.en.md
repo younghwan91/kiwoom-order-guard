@@ -65,7 +65,7 @@ See [Inspection Rule Details](docs/guide.en.md#inspection-rule-details) for the 
 This hook is a seatbelt, not a vault.
 
 - **Calls bypassing hooks**: Existing script runs (`bash o.sh`), direct Python REST calls, direct runtime HTTP `POST` requests, and manual Trading Surface UI orders are not seen.
-- **Outside Claude Code & startup failures**: MCP calls from Claude Desktop, Codex, or Cursor pass through, as do failed hooks when `uv` or Python 3.13 is missing.
+- **Outside Claude Code & startup failures**: MCP calls from Claude Desktop, Codex, or Cursor pass through, as do orders when `uv` is missing and the hook cannot start.
 - **No market-price or disclosure checks**: Previous close, price-limit bands, and halted/managed/rights-offering/CB-disclosure filtering are not yet supported.
 - **Tampering & config errors**: String-matching protections can be worked around by a determined agent; on config errors or missing files, buys and modifies are blocked while cancels and sells pass through.
 
