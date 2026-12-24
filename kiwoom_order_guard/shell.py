@@ -10,11 +10,23 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-__all__ = ["Segment", "ShellSyntaxError", "split"]
+__all__ = ["Segment", "ShellSyntaxError", "command_words", "is_text_only", "program", "split"]
+
+# 인자를 실행하지 않고 글자로만 다루는 명령 — 이걸로 시작하는 구간의 "orders buy" 는 주문이 아니다
+_TEXT_ONLY = {"grep", "egrep", "fgrep", "rg", "ag", "echo", "printf", "cat", "less", "more", "head", "tail",
+              "wc", "git", "gh", "man", "ls", "diff"}
+# 파이프로 받은 글자를 실행하는 명령
+_SHELLS = r"sh|bash|zsh|dash|ksh|fish|pwsh|powershell|iex|invoke-expression|eval|source|xargs|parallel"
+_SHELL_RUNNER = re.compile(rf"^(?:{_SHELLS})$")
+_ANY_RUNNER = re.compile(rf"^(?:{_SHELLS}|python[\d.]*|perl|ruby|node|ssh|at|batch)$")
+_ASSIGNMENT = re.compile(r"^\w+\+?=")
+_PREFIXES = {"then", "do", "else", "elif", "if", "!", "time", "sudo", "env", "command", "nohup", "exec"}
 
 _REDIRECT = re.compile(r"<<<|<<-|<<|<>|<&|>>|>&|>\||[<>]")
 _OPERATOR = re.compile(r"&&|\|\||\|&|;;|[;&|()]")
-_NEWLINE = re.compile(r"\r?\n")
+# 특별한 뜻이 없는 글자는 한꺼번에 읽는다(긴 명령에서 한 글자씩 붙이면 느리다)
+_PLAIN = re.compile(r"[^\s'\"\\`$#<>&;|(){}]+")
+_MAX_DEPTH = 40
 
 
 class ShellSyntaxError(ValueError):
@@ -24,8 +36,15 @@ class ShellSyntaxError(ValueError):
 @dataclass
 class Segment:
     words: list[str] = field(default_factory=list)
-    piped: bool = False                                # 앞 구간의 출력을 받는다
     outputs: list[str] = field(default_factory=list)   # > 로 쓰는 파일
+    feeds_shell: bool = False                          # 출력이 파이프를 따라 셸로 들어간다
+    feeds_runner: bool = False                         # 〃 셸이나 인터프리터로 들어간다
+    # 아래는 split 안에서만 쓴다
+    next: Segment | None = field(default=None, repr=False)
+    members: list[Segment] = field(default_factory=list, repr=False)   # `| ( … )` 처럼 묶음이 입력을 받을 때 그 안
+    closes: list[Segment] = field(default_factory=list, repr=False)    # 바로 앞에서 닫힌 묶음
+    takes_shell: bool = field(default=False, repr=False)
+    takes_runner: bool = field(default=False, repr=False)
 
 
 class _Op(str):
@@ -36,52 +55,109 @@ class _Output(str):
     """출력 리다이렉션의 파일 이름."""
 
 
+def command_words(words: list[str]) -> list[str]:
+    """``LC_ALL=C grep``·``sudo grep``·``do grep`` 에서 실제 명령부터."""
+    i = 0
+    while i < len(words) and (_ASSIGNMENT.match(words[i]) or words[i] in _PREFIXES):
+        i += 1
+    return words[i:]
+
+
+def program(words: list[str]) -> str:
+    """실행 파일 이름(경로·.exe 를 떼고 소문자로)."""
+    return re.split(r"[/\\]", words[0])[-1].lower().removesuffix(".exe") if words else ""
+
+
+def is_text_only(words: list[str]) -> bool:
+    return words[:2] == ["kog", "check"] or program(words) in _TEXT_ONLY
+
+
 def split(command: str, *, powershell: bool = False) -> list[Segment]:
     tokens = _Lexer(command, powershell).run()
     segments = [Segment()]
+    open_groups: list[int] = []
     for i, tok in enumerate(tokens):
+        last = segments[-1]
         if isinstance(tok, _Output):
-            segments[-1].outputs.append(tok)
-        elif isinstance(tok, _Op):
-            before, after = (tokens[i - 1] if i else _Op("")), (tokens[i + 1] if i + 1 < len(tokens) else "")
-            if tok == "(" and isinstance(after, _Op) and after == ")" and not isinstance(before, _Op):
-                raise ShellSyntaxError("함수 안의 주문은 보지 않는다 — 주문은 한 건씩 단독 명령으로")
-            opens = tok in ("(", "{") and not segments[-1].words and segments[-1].piped
-            segments.append(Segment(piped=tok in ("|", "|&") or opens))
-        else:
-            segments[-1].words.append(tok)
+            last.outputs.append(tok)
+            continue
+        if not isinstance(tok, _Op):
+            last.words.append(tok)
+            continue
+        before, after = (tokens[i - 1] if i else _Op("")), (tokens[i + 1] if i + 1 < len(tokens) else "")
+        if tok == "(" and isinstance(after, _Op) and after == ")" and not isinstance(before, _Op):
+            raise ShellSyntaxError("함수 안의 주문은 보지 않는다 — 주문은 한 건씩 단독 명령으로")
+        new = Segment()
+        if tok in ("|", "|&"):
+            for source in _pipe_sources(segments):
+                source.next = source.next or new
+        elif tok in ("(", "{"):
+            open_groups.append(len(segments) - 1)
+        elif tok in (")", "}") and open_groups:
+            start = open_groups.pop()
+            new.closes = segments[start:]
+            if not segments[start].words:
+                segments[start].members = segments[start + 1:]
+        segments.append(new)
+    _trace_pipes(segments)
     return [s for s in segments if s.words]
 
 
+def _pipe_sources(segments: list[Segment]) -> list[Segment]:
+    """지금 만난 | 로 출력을 넘기는 구간들. ``{ a; b; } | c`` 와 ``for …; done | c`` 는 안의 것 전부."""
+    last = segments[-1]
+    if last.words in (["done"], ["fi"], ["esac"]):
+        return segments
+    return last.closes if last.closes and not last.words else [last]
+
+
+def _trace_pipes(segments: list[Segment]) -> None:
+    """파이프 끝에 셸·인터프리터가 있나. 받는 쪽이 늘 뒤에 있으므로 뒤에서부터 한 번만 훑는다."""
+    for seg in reversed(segments):
+        head = program(command_words(seg.words))
+        if seg.next:
+            seg.feeds_shell, seg.feeds_runner = seg.next.takes_shell, seg.next.takes_runner
+        seg.takes_shell = bool(_SHELL_RUNNER.match(head)) or seg.feeds_shell or any(m.takes_shell for m in seg.members)
+        seg.takes_runner = bool(_ANY_RUNNER.match(head)) or seg.feeds_runner or any(m.takes_runner for m in seg.members)
+
+
 class _Lexer:
-    def __init__(self, text: str, powershell: bool) -> None:
+    def __init__(self, text: str, powershell: bool, *, depth: int = 0, expands: bool = False) -> None:
         self.text = text
+        self.depth = depth                # 겹친 따옴표·$( )·heredoc. 끝없이 겹치면 읽기를 그만둔다
+        self.expands = expands            # heredoc 본문: 주석처럼 보여도 $( ) 는 실행된다
         self.ps = powershell
         self.escape = "`" if powershell else "\\"
         self.out: list[str] = []
-        self.word: str | None = None      # None = 단어 밖
+        self.word: list[str] | None = None   # 지금 단어의 조각들. None = 단어 밖
         self.quoted = False
         self.redirect = ""                # 바로 앞 리다이렉션 연산자 — 다음 단어는 인자가 아니라 파일
-        self.heredocs: list[tuple[str, bool]] = []
+        self.heredocs: list[tuple[str, bool, bool]] = []   # (끝 표시, <<- 인가, 끝 표시에 따옴표)
+        self.here_strings: list[str] = []
 
     def run(self) -> list[str]:
         i, text = 0, self.text
         while i < len(text):
             ch = text[i]
-            if ch == self.escape:
+            if m := _PLAIN.match(text, i):
+                self._add(m.group())
+                i = m.end()
+            elif ch == self.escape:
                 i = self._escaped(i)
             elif ch == "'":
-                end = text.find("'", i + 1)
-                if end < 0:
-                    raise ShellSyntaxError("명령을 나눌 수 없음: 따옴표가 닫히지 않음")
-                self._add(text[i + 1:end], quoted=True)
-                i = end + 1
+                end = self._skip_single(i)
+                self._add(text[i + 1:end - 1], quoted=True)
+                i = end
+            elif ch == "$" and text.startswith("$'", i) and not self.ps:
+                end = self._skip_single(i + 1)
+                self._add("$" + text[i + 2:end - 1], quoted=True)  # $ 를 남겨 값을 확신하지 못한다는 표시로
+                i = end
             elif ch == '"':
                 end = self._skip_double(i)
                 self._add(self._unescape(text[i + 1:end - 1]), quoted=True)
                 i = end
-            elif text.startswith("$(", i) or (ch == "`" and not self.ps):
-                end = self._skip_paren(i + 1) if ch == "$" else self._skip_backtick(i)
+            elif text.startswith(("$(", "${"), i) or (ch == "`" and not self.ps):
+                end = self._skip_nested(i + 1) if ch == "$" else self._skip_backtick(i)
                 self._add(text[i:end])
                 i = end
             elif ch in " \t\r":
@@ -90,10 +166,14 @@ class _Lexer:
             elif ch == "\n":
                 self._flush()
                 self.out.append(_Op("\n"))
+                self._emit_here_strings()
                 i = self._read_heredocs(i + 1)
             elif ch == "#" and self.word is None:
                 end = text.find("\n", i)
-                i = len(text) if end < 0 else end
+                end = len(text) if end < 0 else end
+                if self.expands and re.search(r"\$\(|`", text[i:end]):
+                    self.out += [text[i:end], _Op("\n")]
+                i = end
             elif ch in "<>" or text.startswith("&>", i):
                 i = self._redirected(i + (ch == "&"))
             elif self.ps and ch in "{}":
@@ -106,19 +186,24 @@ class _Lexer:
                 self._add(ch)
                 i += 1
         self._flush()
+        self._emit_here_strings()
         return self.out
 
     def _add(self, text: str, *, quoted: bool = False) -> None:
-        self.word = (self.word or "") + text
+        if self.word is None:
+            self.word = []
+        self.word.append(text)
         self.quoted |= quoted
 
     def _flush(self) -> None:
-        word, quoted, redirect = self.word, self.quoted, self.redirect
-        if word is None:
+        if self.word is None:
             return
+        word, quoted, redirect = "".join(self.word), self.quoted, self.redirect
         self.word, self.quoted, self.redirect = None, False, ""
         if redirect in ("<<", "<<-"):
-            self.heredocs.append((word, redirect == "<<-"))
+            self.heredocs.append((word, redirect == "<<-", quoted))
+        elif redirect == "<<<":
+            self.here_strings.append(word)
         elif redirect:
             if ">" in redirect:
                 self.out.append(_Output(word))
@@ -133,13 +218,15 @@ class _Lexer:
         self.out.append(_Op(op))
 
     def _escaped(self, i: int) -> int:
-        if m := _NEWLINE.match(self.text, i + 1):
-            return m.end()  # 줄 잇기: 앞뒤 글자가 그대로 붙는다
+        # 줄 잇기: 앞뒤 글자가 그대로 붙는다. bash 는 \\r\\n 을 잇지 않는다(\\r 만 이스케이프)
+        for newline in ("\n", "\r\n") if self.ps else ("\n",):
+            if self.text.startswith(newline, i + 1):
+                return i + 1 + len(newline)
         self._add(self.text[i + 1:i + 2], quoted=True)
         return i + 2
 
     def _redirected(self, i: int) -> int:
-        if self.word is not None and self.word.isdigit() and not self.quoted:
+        if self.word is not None and len(self.word) == 1 and self.word[0].isdigit() and not self.quoted:
             self.word = None  # `2>` 의 파일 번호
         self._flush()
         m = _REDIRECT.match(self.text, i)
@@ -151,7 +238,7 @@ class _Lexer:
     def _read_heredocs(self, i: int) -> int:
         """본문도 명령처럼 나눈다 — 셸에 먹이는 것인지 문서인지 여기서는 모른다."""
         while self.heredocs:
-            delimiter, strip_tabs = self.heredocs.pop(0)
+            delimiter, strip_tabs, literal = self.heredocs.pop(0)
             lines: list[str] = []
             while i < len(self.text):
                 end = self.text.find("\n", i)
@@ -161,18 +248,41 @@ class _Lexer:
                 if (line.lstrip("\t") if strip_tabs else line) == delimiter:
                     break
                 lines.append(line)
-            body = "\n".join(lines)
-            try:
-                self.out += _Lexer(body, self.ps).run()
-            except ShellSyntaxError:
-                self.out.append(body)  # 셸 문법이 아닌 글(don't …) — 통째로 한 단어. 주문이 들었는지는 호출부가 본다
-            self.out.append(_Op("\n"))
+            self._emit_body("\n".join(lines), expands=not literal)
         return i
+
+    def _emit_here_strings(self) -> None:
+        for body in self.here_strings:
+            self.out.append(_Op("\n"))
+            self._emit_body(body, expands=False)
+        self.here_strings = []
+
+    def _emit_body(self, body: str, *, expands: bool) -> None:
+        if self.depth >= _MAX_DEPTH:
+            raise ShellSyntaxError("명령이 너무 깊게 겹침")
+        try:
+            self.out += _Lexer(body, self.ps, depth=self.depth + 1, expands=expands).run()
+        except ShellSyntaxError:
+            self.out.append(body)  # 셸 문법이 아닌 글(don't …) — 통째로 한 단어. 주문이 들었는지는 호출부가 본다
+        self.out.append(_Op("\n"))
 
     def _unescape(self, body: str) -> str:
         if self.ps:
             return body.replace("`", "")
         return re.sub(r'\\(?:(\r?\n)|([$`"\\]))', lambda m: m.group(2) or "", body)
+
+    def _skip_single(self, i: int) -> int:
+        """여는 작은따옴표 자리에서 닫는 자리 다음까지. $'…' 안에서는 이스케이프한 따옴표가 닫지 않는다."""
+        ansi = i > 0 and self.text[i - 1] == "$" and not self.ps
+        i += 1
+        while i < len(self.text):
+            if ansi and self.text[i] == "\\":
+                i += 2
+            elif self.text[i] == "'":
+                return i + 1
+            else:
+                i += 1
+        raise ShellSyntaxError("명령을 나눌 수 없음: 따옴표가 닫히지 않음")
 
     def _skip_double(self, i: int) -> int:
         """여는 큰따옴표 자리에서 닫는 큰따옴표 다음 자리까지."""
@@ -182,36 +292,38 @@ class _Lexer:
                 i += 2
             elif self.text[i] == '"':
                 return i + 1
-            elif self.text.startswith("$(", i):
-                i = self._skip_paren(i + 1)
+            elif self.text.startswith(("$(", "${"), i):
+                i = self._skip_nested(i + 1)
             elif self.text[i] == "`" and not self.ps:
                 i = self._skip_backtick(i)
             else:
                 i += 1
         raise ShellSyntaxError("명령을 나눌 수 없음: 따옴표가 닫히지 않음")
 
-    def _skip_paren(self, i: int) -> int:
-        """``$(`` 의 여는 괄호 자리에서 짝이 맞는 닫는 괄호 다음 자리까지."""
-        depth = 0
+    def _skip_nested(self, i: int) -> int:
+        """``$(`` 나 ``${`` 의 여는 괄호 자리에서 짝이 맞는 닫는 괄호 다음 자리까지."""
+        opening, closing = self.text[i], ")" if self.text[i] == "(" else "}"
+        self.depth += 1
+        if self.depth > _MAX_DEPTH:
+            raise ShellSyntaxError("명령이 너무 깊게 겹침")
+        level = 0
         while i < len(self.text):
             ch = self.text[i]
             if ch == self.escape:
                 i += 2
-                continue
-            if ch == '"':
+            elif ch == '"':
                 i = self._skip_double(i)
-                continue
-            if ch == "'":
-                end = self.text.find("'", i + 1)
-                if end < 0:
-                    break
-                i = end + 1
-                continue
-            depth += (ch == "(") - (ch == ")")
-            i += 1
-            if depth == 0:
-                return i
-        raise ShellSyntaxError("명령을 나눌 수 없음: $( ) 가 닫히지 않음")
+            elif ch == "'":
+                i = self._skip_single(i)
+            elif self.text.startswith(("$(", "${"), i):
+                i = self._skip_nested(i + 1)
+            else:
+                level += (ch == opening) - (ch == closing)
+                i += 1
+                if level == 0:
+                    self.depth -= 1
+                    return i
+        raise ShellSyntaxError("명령을 나눌 수 없음: 괄호가 닫히지 않음")
 
     def _skip_backtick(self, i: int) -> int:
         end = i + 1

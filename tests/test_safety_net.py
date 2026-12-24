@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from kiwoom_order_guard import cli, hook, state
+from kiwoom_order_guard import cli, hook, protect, state
 from kiwoom_order_guard.config import Config
 
 ROOT = Path(__file__).parents[1]
@@ -44,7 +44,7 @@ def test_hooks_json_runs_the_right_command_for_every_event():
         [group] = hooks[event]
         assert "mcp__.*" in group["matcher"].split("|"), event
         assert group["hooks"][0]["command"].endswith(tail), event
-    assert hook._EDIT_TOOLS <= set(hooks["PreToolUse"][0]["matcher"].split("|"))
+    assert protect.EDIT_TOOLS <= set(hooks["PreToolUse"][0]["matcher"].split("|"))
 
 
 def test_a_crash_inside_the_guard_blocks_the_order(monkeypatch):
