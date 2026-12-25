@@ -1,6 +1,6 @@
 [project]
 name = "kiwoom-order-guard"
-version = "0.1.0"
+version = "0.2.0"
 description = "Order-content guard hook for AI agents using Kiwoom Securities' official MCP/plugin — caps, market-order, duplicate and daily limits"
 readme = "README.md"
 requires-python = ">=3.11"
