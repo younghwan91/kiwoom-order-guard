@@ -133,7 +133,7 @@ def _absolute(path: str, cwd: str) -> str:
     """홈과 cwd 를 풀고 .. 를 접는다(대소문자는 그대로). cwd 를 모르면 상대 경로로 남는다."""
     path = _HOME_VARS.sub(lambda _: str(Path.home()), path).replace("\\", "/")
     if cwd and not re.match(r"/|[A-Za-z]:|[$%]", path):
-        path = f"{cwd}/{path}"
+        path = f"{cwd}/{path}".replace("\\", "/")   # 바꾸지 않으면 .. 이 C:\… 전체를 한 폴더로 보고 지운다
     return posixpath.normpath(path) if path else ""
 
 

@@ -118,6 +118,14 @@ def test_the_session_folder_counts(home):
     assert decide("rm -rf ../state", state)
 
 
+def test_parent_steps_from_a_windows_folder(monkeypatch):
+    monkeypatch.setenv("KIWOOM_ORDER_GUARD_HOME", "C:/Users/u/guard")
+    monkeypatch.setattr("kiwoom_order_guard.protect.config_dir", lambda: "C:/Users/u/guard")
+    monkeypatch.setattr("kiwoom_order_guard.protect.state_dir", lambda: "C:/Users/u/guard/state")
+    assert decide("rm -rf ../guard", "C:\\Users\\u\\work")
+    assert decide("rm -rf ../other", "C:\\Users\\u\\work") == []
+
+
 def test_a_moved_state_folder_is_covered(home, monkeypatch):
     monkeypatch.setenv("XDG_STATE_HOME", str(home / "var"))
     assert decide("find ~/var -type f -delete")
