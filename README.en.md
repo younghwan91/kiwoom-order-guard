@@ -15,7 +15,7 @@ Official tools check *whether a human confirmed*. This hook checks *whether the 
 [![Python](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
 [![License](https://img.shields.io/github/license/younghwan91/kiwoom-order-guard)](LICENSE)
 
-[Quick Start](#quick-start) · [Detailed Guide](docs/guide.en.md) · [State Ledger](docs/ledger.md) · [kiwoom-client](https://github.com/younghwan91/kiwoom-client) · [한국어](README.md)
+[Quick Start](#quick-start) · [Detailed Guide](docs/guide.en.md) · [kiwoom-client](https://github.com/younghwan91/kiwoom-client) · [한국어](README.md)
 
 </div>
 
@@ -27,18 +27,25 @@ Official tools check *whether a human confirmed*. This hook checks *whether the 
 
 ## Quick Start
 
+Requires [uv](https://docs.astral.sh/uv/). Without it the hook cannot start and orders pass unchecked.
 Install the plugin in Claude Code:
 
 ```text
 /plugin marketplace add younghwan91/kiwoom-order-guard
 /plugin install kiwoom-order-guard@kiwoom-order-guard
+/reload-plugins
 ```
 
 Initialize limits **directly as a human** in your terminal:
 
 ```bash
-uvx --from git+https://github.com/younghwan91/kiwoom-order-guard kog init
+uv tool install git+https://github.com/younghwan91/kiwoom-order-guard
+kog init
 ```
+
+If `kog` is not found, run `uv tool update-shell` and reopen the terminal.
+
+Finally, ask Claude Code to run `kog init`. If you see `kiwoom-order-guard 차단:` ("blocked"), the hook is working.
 
 - **Config path**: Created at `~/.config/kiwoom-order-guard/config.toml` (Windows: `%APPDATA%\kiwoom-order-guard\config.toml`); run `kog config` to inspect it.
 - **Fail-closed on errors**: Unknown keys, malformed values, or a missing config file after `kog init` block buy and modify orders automatically.
@@ -48,7 +55,7 @@ uvx --from git+https://github.com/younghwan91/kiwoom-order-guard kog init
 - **Direct order inspection**: Checks per-order amount and quantity caps, market-buy blocks, 120-second duplicate-buy cooldowns, and daily/per-ticker limits before submission.
 - **Anti-bypass structural parsing**: Parses command structure (`orders … --confirm`, `order-preview`, MCP `kiwoom_order_submit`) instead of executable names, blocking unparseable orders using variables, loops, or script writes.
 - **Zero dependencies · 45ms startup**: Uses only the Python 3.11+ standard library and runs as a `uv` hook in ~90ms per Bash/MCP call (pre + post hooks).
-- **Human-only control**: Only you can set limits (`kog init`, `kog config`) or clear emergency stops (`kog resume`) from a terminal; agent attempts to modify config are blocked.
+- **Human-only control**: You change limits by editing `config.toml` yourself; agent edits to it, `kog init` and `kog resume` (clearing an emergency stop) are blocked.
 
 ## Inspection Rules & Defaults
 
@@ -64,7 +71,7 @@ See [Inspection Rule Details](docs/guide.en.md#inspection-rule-details) for the 
 This hook is a seatbelt, not a vault.
 
 - **Calls bypassing hooks**: Existing script runs (`bash o.sh`), direct Python REST calls, direct runtime HTTP `POST` requests, and manual Trading Surface UI orders are not seen.
-- **Outside Claude Code & startup failures**: MCP calls from Claude Desktop, Codex, or Cursor pass through, as do failed hooks when `uv` or Python 3.13 is missing.
+- **Outside Claude Code & startup failures**: MCP calls from Claude Desktop, Codex, or Cursor pass through, as do orders when `uv` is missing and the hook cannot start.
 - **No market-price or disclosure checks**: Previous close, price-limit bands, and halted/managed/rights-offering/CB-disclosure filtering are not yet supported.
 - **Tampering & config errors**: String-matching protections can be worked around by a determined agent; on config errors or missing files, buys and modifies are blocked while cancels and sells pass through.
 
@@ -79,8 +86,7 @@ To let an agent call Kiwoom REST directly from Python, use **[kiwoom-client](htt
 | Doc | Contents |
 |---|---|
 | [Detailed Guide](docs/guide.en.md) | Background, full rule table, inspected order paths, `kog` CLI, and development |
-| [State Ledger](docs/ledger.md) | State ledger and recording schema (Korean) |
-| [Contributing Guide](CONTRIBUTING.md) | Dev setup, tests, commit/PR conventions, and good first issues (Korean) |
+| [Contributing Guide](CONTRIBUTING.md) | Dev setup, tests, and commit/PR conventions (Korean) |
 | [kiwoom-client](https://github.com/younghwan91/kiwoom-client) | Kiwoom REST Python library by the same author |
 
 ## License

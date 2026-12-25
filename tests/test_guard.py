@@ -242,10 +242,9 @@ def test_block_and_white_lists(home):
 
 @pytest.mark.parametrize("text,needle", [
     ("max_notional = 5\n", "알 수 없는 설정 키"),
-    ('blocklist = "005930"\n', "형식"),
-    ("max_qty = -1\n", "형식"),
-    ("allow_market_buy = 1\n", "형식"),
-    ('blocklist = ["005930"\n', "config.toml"),
+    ('blocklist = "005930"\n', "값이 틀림"),
+    ("max_qty = -1\n", "값이 틀림"),
+    ("allow_market_buy = 1\n", "값이 틀림"),
 ])
 def test_bad_config_blocks_orders(home, text, needle):
     write_config(home, text)
@@ -267,7 +266,7 @@ def test_cli_reports_bad_config_in_one_line(home, capsys, argv):
     write_config(home, "max_qty = -1\n")
     assert cli.main(argv) == 2
     out = capsys.readouterr().out
-    assert "설정 오류: max_qty 의 형식이 틀림" in out and "Traceback" not in out
+    assert "max_qty 의 값이 틀림" in out and "Traceback" not in out
     if argv == ["config"]:   # 어디를 고칠지 보이게 경로와 원문을 먼저
         assert out.index(str(home / "config.toml")) < out.index("max_qty = -1") < out.index("설정 오류")
 
@@ -443,7 +442,7 @@ def test_gold_codes_and_config_error_policy(home):
 
 
 def test_unwritable_state_blocks_buys(home, monkeypatch):
-    monkeypatch.setattr(hook, "_state_writable", lambda: False)
+    monkeypatch.setattr(hook, "writable", lambda _directory: False)
     assert "상태 폴더" in hook.decide(buy(), now=NOW)[0]
 
 

@@ -14,34 +14,51 @@
 
 탐지는 넓게, 해석은 좁게: 원문이 주문처럼 보이는데(공식 ``prod_guard`` 처럼 정규식) 구조 해석으로 모든 호출을
 설명하지 못하면 :class:`Unparseable` — 호출부는 막는다. ``bash -c``·``$( )``·반복문 안의 주문이 여기 걸린다.
+구조 해석은 :mod:`.shell` 이 셸과 같은 방식으로 나눈 단어 위에서 한다.
 """
 
 from __future__ import annotations
 
+import math
 import re
-import shlex
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
-__all__ = ["Order", "Unparseable", "looks_like_order", "orderish_text", "orders_from_event"]
+from .shell import Body, Segment, ShellSyntaxError, command_words, is_text_only, program, split, substitutes
+
+__all__ = ["COMMAND_KEYS", "SCRIPT_EXT", "SHELL_TOOLS", "Order", "Unparseable", "is_stock_code", "looks_like_order", "orderish_text", "orders_from_event"]
+
+# 셸 명령을 tool_input.command 로 받는 도구. hooks.json 매처에 Monitor 를 적어야 Monitor 로 들어온다 —
+# Bash 만 적으면 같은 명령이 Bash 호출로 와서, 기록되지 않는 매수를 가려낼 수 없다(Claude Code 훅 문서).
+SHELL_TOOLS = {"Bash", "PowerShell", "Monitor"}
+COMMAND_KEYS = ("command", "cmd", "script")   # MCP 셸 도구가 명령을 받는 필드
+SCRIPT_EXT = (".sh", ".bash", ".zsh", ".py", ".ps1", ".bat", ".cmd")
 
 _CONTINUATION = re.compile(r"\\\r?\n")
+_COMMENT = re.compile(r"(?<!\S)#[^\n]*")   # 여러 줄 목록의 항목 사이에 낄 수 있다
+_PS_ESCAPE = re.compile(r"`(?:\r?\n)?")
+_WRITE = r"(?:buy|sell|modify|cancel|credit-\w+|gold-\w+)\b"
 # 따옴표·백슬래시를 지운 원문에서 찾는다 — 실행 파일 이름과 무관하게(`$KW`, `ki''woomcli` 도 걸리게).
-_STRICT = re.compile(
-    r"\borders\s+(?:buy|sell|modify|cancel|credit-\w+|gold-\w+)\b.*?--confirm(?![\w-])"
-    r"|\bexchange\s+request\b.*?--confirm(?![\w-])"
-    r"|\border-preview\b",
-    re.DOTALL,
-)
+# 단어 사이의 쉼표는 파이썬 인자 목록(["orders", "buy", …])이다.
+_SENDS = re.compile(rf"\borders[\s,]+{_WRITE}|\bexchange[\s,]+request\b")
+_CONFIRM = re.compile(r"--confirm(?![\w-])")
+_PREVIEW = re.compile(r"(?<![\w./-])order-preview(?![\w/*-]|\.(?:md|py|js|ts|json|txt|sh|toml|ya?ml|html|\*))")
+# 구조 해석을 해 볼 만한 명령: --confirm 이나 주문 동작이 변수 안에 숨어 있을 수 있다.
+_CANDIDATE = re.compile(rf"\borders[\s,]+(?:{_WRITE}|\$)|\bexchange[\s,]+request\b|\border-preview\b"
+                        r"|\b(?:domestic|overseas)[\s,]+orders\b")
+# 주문 명령을 변수·함수·별칭에 담고 --confirm 은 따로 붙이는 형태
+_STORED = re.compile(rf"\borders[\s,]+{_WRITE}|\bexchange[\s,]+request\b|\b(?:domestic|overseas)[\s,]+orders(?:$|[\s,]*[\])]|\s+\$)")
+# 만들어 둔 목록에 덧붙이는 중인가: args+=( / cmd.append( 의 괄호 앞 단어
+_APPENDS = re.compile(r"(?:=|\[|\.(?:append|extend|insert))$")
+_ARRAY_NAME = re.compile(r"^(\w+)(\+?)=$")
+_BRACKET = re.compile(r"[\[\]()]")
+_LIST_ITEMS = re.compile(r"[\"'](?:\s*,|[ \t]*\r?\n\s*[\"'])")   # "a", 또는 이어 붙는 "a"⏎"b"
+_TEXT_SINKS = {"tee", "jq", "sort", "uniq", "cut", "tr", "sed", "awk", "base64", "nl", "column", "fold", "pbcopy", "xclip"}
+_SCHEDULERS = {"crontab", "at", "batch", "schtasks"}
 _SQUASH = re.compile(r"[\"'\\]")
-_OPERATOR = re.compile(r"^[;&|()<>\n{}]+$")
-# 한 명령으로 여러 번 실행되는 구문: 구간 첫 토큰 / 어디든 / 함수 정의
-_LOOP_HEADS = {"for", "while", "until", "select", "function", "repeat"}
-_LOOP_ANY = {"xargs", "parallel", "watch", "-exec", "-execdir", "-ok"}
+# 한 명령으로 여러 번 실행되는 구문: 구간 첫 단어 / 어디든(소문자로 비교)
+_LOOP_HEADS = {"for", "while", "until", "select", "function", "repeat", "foreach"}
+_LOOP_ANY = {"xargs", "parallel", "watch", "-exec", "-execdir", "-ok", "foreach-object"}
 _MCP_SUBMIT = re.compile(r"^mcp__.+__kiwoom_order_submit$")
-# 인자를 실행하지 않고 글자로만 다루는 명령 — 이걸로 시작하는 구간의 "orders buy" 는 주문이 아니다
-_TEXT_ONLY = {"grep", "egrep", "fgrep", "rg", "ag", "echo", "printf", "cat", "less", "more", "head", "tail",
-              "wc", "git", "man", "ls", "diff"}
-
 # kwcli 1.0.3 api_commands.csv 에서 safety_policy=order_write 인 명령 전부.
 _WRITE_ORDERS = {
     "buy", "sell", "modify", "cancel",
@@ -55,6 +72,10 @@ _DOMESTIC_EXCHANGES = {"KRX", "NXT", "SOR"}
 _DOMESTIC_CODE = re.compile(r"^[0-9][0-9A-Z]{5}$")
 _GOLD_CODE = re.compile(r"^M0402\d{4}$")  # kwcli 금 현물 코드(M04020000·M04020100)
 _TICKER = re.compile(r"^[A-Z][A-Z0-9.\-]{0,9}$")
+# 단가가 실제로 쓰이는 주문 유형(kwcli ``maps/order_price_policies.csv`` 의 required, 플러그인 ``PRICED_ORDER_TYPES``).
+# 그 밖의 유형은 플러그인이 --price 를 조용히 버리고 시장가로 내므로, 적혀 있어도 단가로 믿지 않는다.
+PRICED = {"limit", "conditional-limit", "after-hours-single", "limit-ioc", "limit-fok", "stop-limit",
+           "vwap-limit", "twap-limit", "loc"}
 _FALSY = {False, None, "false", "False", "0", ""}  # False == 0
 
 
@@ -80,14 +101,25 @@ class Order:
 
 def orderish_text(text: str) -> bool:
     """따옴표를 지운 글이 주문 전송·주문표 생성처럼 보이나(스크립트 파일 검사에도 쓴다)."""
-    return bool(_STRICT.search(_SQUASH.sub("", text)))
+    text = _SQUASH.sub("", text)
+    if _PREVIEW.search(text):
+        return True
+    sends = _SENDS.search(text)
+    return bool(sends and _CONFIRM.search(text, sends.end()))
+
+
+def _uncommented(text: str) -> tuple[str, str]:
+    """원문과 주석을 지운 글. ``#`` 이 따옴표 안의 글자일 수도 있어 둘 다 본다."""
+    return text, _COMMENT.sub("", text)
 
 
 def looks_like_order(event: dict) -> bool:
     name = str(event.get("tool_name") or "")
     if _MCP_SUBMIT.match(name):
         return True
-    return name == "Bash" and orderish_text(_command(event))
+    if name not in SHELL_TOOLS and not name.startswith("mcp__"):
+        return False
+    return any(_CANDIDATE.search(_SQUASH.sub("", t)) for t in _uncommented(_joined(event)))
 
 
 def orders_from_event(event: dict) -> list[Order]:
@@ -96,95 +128,213 @@ def orders_from_event(event: dict) -> list[Order]:
     tool_input = event.get("tool_input") if isinstance(event.get("tool_input"), dict) else {}
     if _MCP_SUBMIT.match(name):
         return _from_mcp(tool_input)
-    if name != "Bash":
+    if not looks_like_order(event):
         return []
-    command = _command(event)
-    if not orderish_text(command):
+    try:
+        segments = split(_command(event), powershell=name == "PowerShell")
+    except ShellSyntaxError as exc:
+        text = _SQUASH.sub("", _joined(event))
+        if orderish_text(text) or _CONFIRM.search(text):
+            raise Unparseable(str(exc)) from exc
         return []
-    return _from_segments(_segments(_tokens(command)))
+    return _from_segments(segments)
 
 
 def _command(event: dict) -> str:
     tool_input = event.get("tool_input")
-    command = str(tool_input.get("command") or "") if isinstance(tool_input, dict) else ""
-    # 공식 SKILL.md 예시처럼 `\` 줄바꿈으로 이어 쓴 명령은 한 줄로 붙인 뒤 나눈다.
-    return _CONTINUATION.sub(" ", command)
+    if not isinstance(tool_input, dict):
+        return ""
+    if not str(event.get("tool_name") or "").startswith("mcp__"):
+        return str(tool_input.get("command") or "")
+    values = [tool_input.get(k) or "" for k in COMMAND_KEYS]
+    args = tool_input.get("args") or tool_input.get("arguments")
+    if isinstance(args, list):   # {"command": "kiwoomcli", "args": ["domestic", …]}
+        values = [f"{' '.join(map(str, v)) if isinstance(v, list) else v} {' '.join(map(str, args))}" for v in values if v]
+    return "\n".join(" ".join(map(str, v)) if isinstance(v, list) else str(v) for v in values).strip("\n")
 
 
-def _tokens(command: str) -> list[str]:
-    """따옴표를 먼저 풀고 연산자(; && || | ( ) { } 줄바꿈)를 따로 떼어 낸다."""
-    lex = shlex.shlex(command, posix=True, punctuation_chars=";&|()<>\n")
-    lex.whitespace = " \t\r"
-    lex.whitespace_split = True
-    lex.commenters = ""
-    try:
-        return list(lex)
-    except ValueError as exc:
-        raise Unparseable(f"명령을 나눌 수 없음: {exc}") from exc
+def _joined(event: dict) -> str:
+    """탐지용 원문: 줄 잇기를 붙이고, PowerShell 이면 이스케이프 문자(백틱)를 지운다."""
+    command = _CONTINUATION.sub("", _command(event))
+    return _PS_ESCAPE.sub("", command) if event.get("tool_name") == "PowerShell" else command
 
 
-def _segments(tokens: list[str]) -> list[list[str]]:
-    segments: list[list[str]] = [[]]
-    for i, tok in enumerate(tokens):
-        if tok == "()" or (tok == "(" and i + 1 < len(tokens) and tokens[i + 1] == ")" and i > 0
-                           and not _OPERATOR.match(tokens[i - 1])):
-            raise Unparseable("함수 안의 주문은 보지 않는다 — 주문은 한 건씩 단독 명령으로")
-        if _OPERATOR.match(tok) or tok in ("{", "}"):
-            segments.append([])
-        else:
-            segments[-1].append(tok)
-    return [s for s in segments if s]
-
-
-def _from_segments(segments: list[list[str]]) -> list[Order]:
+def _from_segments(segments: list[Segment]) -> list[Order]:
     orders: list[Order] = []
-    for seg in segments:
-        repeats = seg[0] in _LOOP_HEADS or bool(_LOOP_ANY.intersection(seg))
-        if repeats and any(orderish_text(" ".join(x)) for x in segments):
-            raise Unparseable("반복문·xargs·find -exec 안의 주문은 보지 않는다 — 주문은 한 건씩 단독 명령으로")
+    live = [s for s in segments if not is_text_only(command_words(s.words))]
+    any_order = any(orderish_text(" ".join(s.words)) for s in segments)   # echo 한 글을 뒤의 반복문이 실행할 수 있다
+    # 구간마다, 그리고 이어 붙여서도 본다 — 파이썬 목록은 "orders", 와 "buy", 가 다른 줄에 있을 수 있다
+    texts = [_SQUASH.sub("", " ".join(s.words)) for s in live]
+    stored = any(_STORED.search(t) for t in [*texts, " ".join(texts)])
+    documents = _documents(segments)
+    bodies = list({id(s.body): s.body for s in segments if s.body}.values())
+    if any(id(b) in documents and _wraps_order(b.text) for b in bodies):
+        raise Unparseable("여러 줄로 나눈 인자 목록 안의 주문은 해석하지 않는다 — 주문 명령 전체를 한 줄로 직접 실행")
+    if any(t.lower().endswith(SCRIPT_EXT) for s in segments for t in _files_written(s)) and any(
+            [*(orderish_text(" ".join(s.words)) for s in segments), *(_scripted(b) for b in bodies)]):
+        raise Unparseable("주문이 든 스크립트 파일은 쓰지 않는다 — 주문은 명령으로 한 건씩 직접 실행")
+    order_arrays: set[str] = set()
+    for before, seg in zip([Segment(), *segments], segments, strict=False):
+        words = command_words(seg.words)
+        array = _ARRAY_NAME.match(before.words[-1]) if before.words else None
+        if array and array[2] and array[1] in order_arrays:   # args+=(--qty 5000): 뒤의 값이 이긴다
+            raise Unparseable("주문이 든 배열에 덧붙인 인자는 해석하지 않는다 — 주문 명령 전체를 한 줄로 직접 실행")
+        text_only = is_text_only(words)
+        given = seg.words[:len(seg.words) - len(words)]   # GIT_EDITOR='…' git commit 처럼 앞에 붙은 변수
+        for tok in [*given, *seg.outputs, *seg.inputs]:
+            if orderish_text(tok) and (tok in given or substitutes(tok)):
+                raise Unparseable("변수나 파일 자리에 든 주문은 해석하지 않는다 — 주문 명령을 그대로 실행")
         # kog check 와 글자만 다루는 명령(grep·echo·git…)은 인자를 실행하지 않는다 — 단 $( )·백틱은 셸이 실행한다
-        text_only = seg[:2] == ["kog", "check"] or seg[0] in _TEXT_ONLY
-        for tok in seg:
-            runs = "$(" in tok or "`" in tok
-            if (" " in tok or runs) and orderish_text(tok) and (runs or not text_only):
-                raise Unparseable("따옴표·bash -c·$( ) 로 감싼 주문 명령은 해석하지 않는다 — 주문 명령을 그대로 실행")
+        for tok in seg.words:
+            runs = substitutes(tok)
+            if tok != "order-preview" and orderish_text(tok) and (runs or not text_only):
+                raise Unparseable("따옴표·bash -c·$( ) 로 감싼 주문 명령은 해석하지 않는다 — 실제로 낼 주문이면 감싸지 말고 "
+                                  "한 건으로, 판정만 볼 때는 kog check '<명령>' 으로")
         if text_only:
+            # 인자를 그대로 내보내는 것은 echo·printf 뿐이다(grep 의 인자는 검색어)
+            text = " ".join(words)
+            if orderish_text(text) and any(substitutes(w) for w in words):
+                raise Unparseable("$( ) 와 함께 적힌 주문 글은 해석하지 않는다 — 주문 명령을 그대로 실행")
+            if program(words) in ("echo", "printf") and orderish_text(text) and (
+                    seg.feeds_runner or (seg.next is not None and not _only_text(seg.next))):
+                raise Unparseable("셸로 넘기는 주문 글은 해석하지 않는다 — 주문 명령을 그대로 실행")
             continue
-        order = _from_segment(seg)
+        repeats = bool(words) and (words[0].lower() in _LOOP_HEADS or words[0] == "%"
+                                   or bool(_LOOP_ANY.intersection(w.lower() for w in words)))
+        if repeats and (_mentions_order(words) or (any_order and not _xargs_reads(words))):
+            raise Unparseable("반복문·xargs·find -exec 안의 주문은 보지 않는다 — 주문은 한 건씩 단독 명령으로")
+        order = _from_words(words)
         if order is not None:
             orders.append(order)
+            if array:
+                order_arrays.add(array[1])
+        elif stored and _CONFIRM.search(" ".join(seg.words)) and not (
+                id(seg.body) in documents and _explains_flag(words, before)):
+            raise Unparseable("변수·함수·별칭에 담은 주문은 해석하지 않는다 — 주문 명령 전체를 한 줄로 직접 실행")
+    if orders and any(program(command_words(s.words)) in _SCHEDULERS for s in segments):
+        raise Unparseable("예약 실행(crontab·at)하는 주문은 횟수를 셀 수 없어 막는다")
     return orders
 
 
-def _from_segment(seg: list[str]) -> Order | None:
+def _documents(segments: list[Segment]) -> set[int]:
+    """실행되지 않고 글로만 남는 본문(``cat > NOTES.md <<EOF``, ``git commit -F - <<EOF``)의 id."""
+    stays_text: set[int] = set()
+    for seg in reversed(segments):   # 파이프로 받는 쪽이 늘 뒤에 있다
+        if _only_text(seg) and (seg.next is None or id(seg.next) in stays_text):
+            stays_text.add(id(seg))
+    return {id(s.body) for s in segments if s.body and id(s.body.host) in stays_text}
+
+
+def _explains_flag(words: list[str], before: Segment) -> bool:
+    """문서에서 플래그로 시작하는 설명 줄인가(``- `--confirm` sends it``). ``args+=(--confirm)`` 은 아니다."""
+    return bool(words) and words[0].lstrip("`").startswith("-") and not (
+        before.words and _APPENDS.search(before.words[-1]))
+
+
+def _wraps_order(text: str) -> bool:
+    """괄호 안에서 여러 줄로 나눈 인자 목록(``run(["orders", "buy",⏎ "--confirm"])``)에 주문이 있나."""
+    level = start = 0
+    spans = []
+    for m in _BRACKET.finditer(text):
+        if m.group() in "[(":
+            start = start if level else m.start()
+            level += 1
+        elif level:
+            level -= 1
+            if not level:
+                spans.append(text[start:m.end()])
+    if level:
+        spans.append(text[start:])   # 닫히지 않은 괄호: 끝까지 목록일 수 있다
+    return any("\n" in s and _LIST_ITEMS.search(s) and any(map(orderish_text, _uncommented(s))) for s in spans)
+
+
+def _scripted(body: Body) -> bool:
+    """스크립트 파일로 갈 수 있는 본문에 주문이 있나. 다른 파일에 쓰는 것이 분명하면 아니다."""
+    files = _files_written(body.host) if body.host else []
+    goes_to_script = not files or any(f.lower().endswith(SCRIPT_EXT) for f in files)
+    return goes_to_script and any(map(orderish_text, _uncommented(body.text)))
+
+
+def _only_text(sink: Segment) -> bool:
+    """받은 글을 실행하지 않는 것이 분명한 명령인가(while read … eval, timeout 5 sh 는 아니다)."""
+    words = command_words(sink.words)
+    return is_text_only(words) or program(words) in _TEXT_SINKS
+
+
+def _files_written(seg: Segment) -> list[str]:
+    words = command_words(seg.words)
+    return seg.outputs + ([w for w in words[1:] if not w.startswith("-")] if program(words) == "tee" else [])
+
+
+def _xargs_reads(words: list[str]) -> bool:
+    """``xargs wc -l``: 받은 이름을 읽기만 한다."""
+    if program(words) != "xargs":
+        return False
+    rest = words[1:]
+    while rest and rest[0].startswith("-"):
+        rest = rest[1:]
+    return is_text_only(rest)
+
+
+def _mentions_order(words: list[str]) -> bool:
+    """--confirm 은 표준입력으로 들어올 수 있으니(xargs) 주문 명령 이름만 본다."""
+    return bool(re.search(rf"\borders\s+{_WRITE}|\bexchange\s+request\b", " ".join(words)))
+
+
+def _expands(token: str) -> bool:
+    return "$" in token or "`" in token
+
+
+def _from_words(seg: list[str]) -> Order | None:
     """실행 파일이 무엇이든(kiwoomcli, $KW, python -m kiwoom_cli) 명령 구조로 찾는다."""
     if "order-preview" in seg:
         rest = seg[seg.index("order-preview") + 1:]
         if "--help" in rest or "-h" in rest:
             return None
-        return _from_plugin(_flags(rest, allowed=_PLUGIN_FLAGS))
+        flags, extra = _flags(rest, allowed=_PLUGIN_FLAGS)
+        _reject_extra(extra)
+        if flags.get("kind") != "cancel":
+            _reject_variables(flags)
+        return _from_plugin(flags)
     for i in range(len(seg) - 2):
         market, group, action = seg[i], seg[i + 1], seg[i + 2]
         if group == "exchange" and action == "request" and market == "overseas":
-            return Order("kiwoomcli", "fx", "", "", 0, None, "") if "--confirm" in seg[i + 3:] else None
+            rest = seg[i + 3:]
+            sends = "--confirm" in rest or any(_expands(t) for t in _flags(rest)[1])
+            return Order("kiwoomcli", "fx", "", "", 0, None, "") if sends else None
+        if group == "orders" and market in ("domestic", "overseas") and _expands(action):
+            raise Unparseable(f"매수·매도 구분이 변수임: {action!r}")
         if group == "orders" and action in _WRITE_ORDERS:
-            flags = _flags(seg[i + 3:])
-            if "confirm" not in flags:
+            flags, extra = _flags(seg[i + 3:])
+            cancel = action.endswith("cancel")
+            if "confirm" not in flags and (cancel or not any(_expands(t) for t in extra)):
                 return None  # 미전송 프리뷰
+            if not cancel:  # 남는 변수 안에 --confirm 이나 다른 --qty 가 있을 수 있다
+                _reject_extra(extra + ([flags["confirm"]] if flags.get("confirm") else []))
+                _reject_variables(flags)
             return _from_cli(market, action, flags)
     if orderish_text(" ".join(seg)):
         raise Unparseable("주문처럼 보이는데 명령 구조를 읽지 못함")
     return None
 
 
-def _from_invocation(tool: str, rest: list[str]) -> Order | None:
-    """MCP 경로: command_path + options 를 kwcli 인자처럼 만든 뒤 같은 해석을 탄다."""
-    return _from_segment([tool, *rest])
+def _reject_extra(extra: list[str]) -> None:
+    """공식 CLI 두 개 모두 주문에 위치 인자를 받지 않는다. 남는 글은 수량·--confirm 을 숨긴 변수일 수 있다."""
+    if extra:
+        raise Unparseable(f"해석하지 못한 인자 {extra[0]!r} — 변수 없이 --플래그 값 으로만 적는다")
 
 
-def _flags(tokens: list[str], *, allowed: set[str] | None = None) -> dict[str, str]:
-    """``--qty 10`` / ``--qty=10`` / ``--confirm`` → {"qty": "10", "confirm": ""}."""
+def _reject_variables(flags: dict[str, str]) -> None:
+    """따옴표 없는 변수는 값 하나가 아닐 수 있다(X='KRX --qty 5000')."""
+    for key, value in flags.items():
+        if _expands(value):
+            raise Unparseable(f"--{key} 값이 변수임: {value!r} — 값을 그대로 적는다")
+
+
+def _flags(tokens: list[str], *, allowed: set[str] | None = None) -> tuple[dict[str, str], list[str]]:
+    """``--qty 10`` / ``--qty=10`` / ``--confirm`` → {"qty": "10", "confirm": ""}, 그리고 플래그가 아닌 나머지."""
     out: dict[str, str] = {}
+    extra: list[str] = []
     i = 0
     while i < len(tokens):
         tok = tokens[i]
@@ -201,12 +351,16 @@ def _flags(tokens: list[str], *, allowed: set[str] | None = None) -> dict[str, s
                 i += 1
             else:
                 out[key] = ""
+        else:
+            extra.append(tok)
         i += 1
-    return out
+    return out, extra
 
 
 def _market(market: str | None, exchange: str, symbol: str) -> str:
     if market:
+        if market not in ("domestic", "overseas"):
+            raise Unparseable(f"알 수 없는 --market {market!r}")
         return market
     if exchange.upper() in _OVERSEAS_EXCHANGES:
         return "overseas"
@@ -214,14 +368,20 @@ def _market(market: str | None, exchange: str, symbol: str) -> str:
         return "domestic"
     if _TICKER.match(symbol.upper()):
         return "overseas"
-    raise Unparseable(f"국내·해외를 정할 수 없음(--market 없음, 종목 {symbol!r})")
+    raise Unparseable(f"종목은 코드로 적는다(국내 6자리, 해외 티커) — {symbol!r}")
+
+
+def is_stock_code(code: str) -> bool:
+    """주문의 종목과 맞을 수 있는 코드(국내·금 현물·해외 티커)인가. A005930 은 티커처럼 생겼지만 국내 단축코드다."""
+    return bool(_DOMESTIC_CODE.match(code) or _GOLD_CODE.match(code)
+                or (_TICKER.match(code) and not re.match(r"^A\d{6}$", code)))
 
 
 def _check_code(code: str, market: str) -> str:
     code = code.strip().upper()
     ok = _DOMESTIC_CODE.match(code) if market == "domestic" else _TICKER.match(code)
     if not ok:
-        raise Unparseable(f"종목은 코드로 적는다(국내 6자리, 해외 티커) — {code!r}. 이름이면 resolve 로 코드를 먼저 확인")
+        raise Unparseable(f"종목은 코드로 적는다(국내 6자리, 해외 티커) — {code!r}. 이름이면 종목코드를 먼저 확인")
     return code
 
 
@@ -237,11 +397,14 @@ def _from_plugin(f: dict[str, str]) -> Order:
         if not symbol:
             raise Unparseable("종목(--symbol)이 없음 — 활성 종목에 기대지 말고 명시")
         market = _market(f.get("market"), f.get("exchange", ""), symbol.upper())
+        order_type, price = _type_and_price(f)
         return Order("plugin-preview", "new", side, _check_code(symbol, market), _int(f, "qty"),
-                     _price(f.get("price")), f.get("order-type", "") or "", market)
+                     price, order_type, market)
     if kind == "modify":
         # 정정은 런타임이 원주문에서 종목을 가져온다. 국내는 수량·단가 모두 필요(SKILL.md 7.2).
         market = f.get("market") or ("overseas" if f.get("exchange", "").upper() in _OVERSEAS_EXCHANGES else "domestic")
+        if market not in ("domestic", "overseas"):
+            raise Unparseable(f"알 수 없는 --market {market!r}")
         if market == "overseas":
             return Order("plugin-preview", "modify", "", "", 0, _price(f.get("price")), "", "overseas")
         return Order("plugin-preview", "modify", "", "", _int(f, "qty"), _require_price(f), "", "domestic")
@@ -260,8 +423,13 @@ def _from_cli(market: str, action: str, f: dict[str, str]) -> Order:
             return Order("kiwoomcli", "modify", "", code, 0, _price(f.get("price")), "", "overseas")
         return Order("kiwoomcli", "modify", "", code, _int(f, "qty"), _require_price(f), "", market)
     side = "sell" if action.endswith("sell") else "buy"
-    return Order("kiwoomcli", "new", side, code, _int(f, "qty"), _price(f.get("price")),
-                 f.get("order-type", "") or "", market)
+    order_type, price = _type_and_price(f)
+    return Order("kiwoomcli", "new", side, code, _int(f, "qty"), price, order_type, market)
+
+
+def _type_and_price(f: dict[str, str]) -> tuple[str, float | None]:
+    order_type = (f.get("order-type") or "limit").lower()  # 플러그인 기본값. kwcli 는 필수라 비면 스스로 거절한다
+    return order_type, _price(f.get("price")) if order_type in PRICED else None
 
 
 def _from_mcp(tool_input: dict) -> list[Order]:
@@ -272,16 +440,19 @@ def _from_mcp(tool_input: dict) -> list[Order]:
     if not isinstance(raw, dict):
         raise Unparseable("options 가 dict 가 아님")
     # options_to_args 처럼 None·False 는 빼고, True 는 값 없는 플래그
-    flags = {
-        str(k).replace("_", "-").lstrip("-"): ("" if v is True else str(v))
-        for k, v in raw.items()
-        if v is not None and v is not False
-    }
+    flags: dict[str, str] = {}
+    for k, v in raw.items():
+        if v is None or v is False:
+            continue
+        key = str(k).replace("_", "-").lstrip("-")
+        if key in flags:  # order_type 과 order-type 이 함께 오면 CLI 는 뒤의 것을 쓴다
+            raise Unparseable(f"--{key} 가 두 번 나옴")
+        flags[key] = "" if v is True else str(v)
     flags["confirm"] = ""
-    order = _from_invocation("kiwoomcli", [*path, *(_as_args(flags))])
+    order = _from_words(["kiwoomcli", *path, *_as_args(flags)])
     if order is None:
         raise Unparseable(f"주문 명령 경로를 읽지 못함: {tool_input.get('command_path')!r}")
-    return [Order("mcp", order.kind, order.side, order.code, order.qty, order.price, order.order_type, order.market)]
+    return [replace(order, source="mcp")]
 
 
 def _as_args(flags: dict[str, str]) -> list[str]:
@@ -320,6 +491,6 @@ def _price(raw: str | None) -> float | None:
         value = float(str(raw).replace(",", ""))
     except ValueError as exc:
         raise Unparseable(f"--price 를 숫자로 읽지 못함: {raw!r}") from exc
-    if value <= 0:
-        raise Unparseable(f"--price 가 0 이하: {raw}")
+    if not math.isfinite(value) or value <= 0:  # nan 은 어떤 상한 비교도 통과한다
+        raise Unparseable(f"--price 가 0보다 큰 수가 아님: {raw}")
     return value

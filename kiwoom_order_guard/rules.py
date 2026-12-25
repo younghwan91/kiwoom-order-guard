@@ -6,7 +6,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from .config import Config
-from .parse import Order
+from .parse import PRICED, Order
 
 __all__ = ["Recent", "counts_toward_limits", "evaluate", "order_key"]
 
@@ -18,7 +18,7 @@ class Recent:
 
 
 def order_key(order: Order) -> str:
-    price = "" if order.price is None else f"{order.price:g}"
+    price = "" if order.price is None else repr(order.price)
     return f"{order.market}|{order.kind}|{order.side}|{order.code.upper()}|{order.qty}|{price}|{order.order_type}"
 
 
@@ -63,7 +63,11 @@ def evaluate(
 
     if order.price is None:
         if order.kind == "new" and order.side == "buy" and not config.allow_market_buy:
-            reasons.append(f"시장가류 매수({order.order_type or '단가 없음'})는 금액을 미리 알 수 없어 막는다 — 지정가로 다시")
+            if order.order_type in PRICED:
+                reasons.append(f"지정가 매수({order.order_type})인데 단가가 없어 막는다 — 단가를 사용자에게 확인")
+            else:
+                reasons.append(f"시장가류 매수({order.order_type or '단가 없음'})는 금액을 미리 알 수 없어 막는다 — "
+                               "지정가로 낼지, 단가는 얼마인지 사용자에게 확인")
         if order.kind == "new" and order.side == "sell" and not config.allow_market_sell:
             reasons.append(f"시장가류 매도({order.order_type or '단가 없음'})는 설정에서 꺼져 있다")
     elif capped:
@@ -80,8 +84,8 @@ def evaluate(
         window = config.duplicate_window_sec
         if window > 0:
             for r in recent:
-                if r.key == key and now - r.at < window:
-                    reasons.append(f"같은 매수를 {now - r.at:.0f}초 전에 이미 냈다 — 반복 전송 의심")
+                if r.key == key and abs(now - r.at) < window:  # 시계가 뒤로 가도 반복은 반복이다
+                    reasons.append(f"같은 매수를 {max(0.0, now - r.at):.0f}초 전에 이미 냈다 — 반복 전송 의심")
                     break
         if config.max_orders_per_day and orders_today >= config.max_orders_per_day:
             reasons.append(f"오늘 매수 시도 {orders_today}건 — 하루 상한 {config.max_orders_per_day}건")
