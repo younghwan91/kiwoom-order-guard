@@ -23,9 +23,23 @@ import math
 import re
 from dataclasses import dataclass, replace
 
-from .shell import Body, Segment, ShellSyntaxError, command_words, is_text_only, program, split, substitutes
+from .code import runs_code, sends_order
+from .shell import (
+    Body,
+    Segment,
+    ShellSyntaxError,
+    Unparseable,
+    command_words,
+    is_text_only,
+    program,
+    split,
+    substitutes,
+    substitutions,
+)
+from .stored import ARRAY_NAME, LOOP_ANY, LOOP_HEADS, repeated_runs
 
-__all__ = ["COMMAND_KEYS", "SCRIPT_EXT", "SHELL_TOOLS", "Order", "Unparseable", "is_stock_code", "looks_like_order", "orderish_text", "orders_from_event"]
+__all__ = ["COMMAND_KEYS", "SCRIPT_EXT", "SHELL_TOOLS", "Order", "Unparseable", "is_stock_code", "looks_like_order", "orderish_text", "orders_from_event",
+           "scripts_order"]
 
 # 셸 명령을 tool_input.command 로 받는 도구. hooks.json 매처에 Monitor 를 적어야 Monitor 로 들어온다 —
 # Bash 만 적으면 같은 명령이 Bash 호출로 와서, 기록되지 않는 매수를 가려낼 수 없다(Claude Code 훅 문서).
@@ -49,15 +63,18 @@ _CANDIDATE = re.compile(rf"\borders[\s,]+(?:{_WRITE}|\$)|\bexchange[\s,]+request
 _STORED = re.compile(rf"\borders[\s,]+{_WRITE}|\bexchange[\s,]+request\b|\b(?:domestic|overseas)[\s,]+orders(?:$|[\s,]*[\])]|\s+\$)")
 # 만들어 둔 목록에 덧붙이는 중인가: args+=( / cmd.append( 의 괄호 앞 단어
 _APPENDS = re.compile(r"(?:=|\[|\.(?:append|extend|insert))$")
-_ARRAY_NAME = re.compile(r"^(\w+)(\+?)=$")
 _BRACKET = re.compile(r"[\[\]()]")
 _LIST_ITEMS = re.compile(r"[\"'](?:\s*,|[ \t]*\r?\n\s*[\"'])")   # "a", 또는 이어 붙는 "a"⏎"b"
 _TEXT_SINKS = {"tee", "jq", "sort", "uniq", "cut", "tr", "sed", "awk", "base64", "nl", "column", "fold", "pbcopy", "xclip"}
 _SCHEDULERS = {"crontab", "at", "batch", "schtasks"}
 _SQUASH = re.compile(r"[\"'\\]")
-# 한 명령으로 여러 번 실행되는 구문: 구간 첫 단어 / 어디든(소문자로 비교)
-_LOOP_HEADS = {"for", "while", "until", "select", "function", "repeat", "foreach"}
-_LOOP_ANY = {"xargs", "parallel", "watch", "-exec", "-execdir", "-ok", "foreach-object"}
+# 주문 명령의 일부가 변수에 들어 있을 수 있는 명령: kiwoomcli domestic $g buy … --confirm / 인터프리터에 넘기는 코드
+_CLI_WORD = re.compile(r"kiwoom_?cli|\b(?:domestic|overseas|orders)\b")
+_INTERPRETER = re.compile(r"\b(?:python|node|deno|bun|perl|ruby|php)")
+_SCRIPT_FILE = re.compile(rf"(?i)(?:{'|'.join(map(re.escape, SCRIPT_EXT))})\b")
+_CLI_NAMES = {"kiwoomcli", "kiwoom_cli", "domestic", "overseas", "orders", "exchange"}
+# 값 하나가 여러 인자로 펼쳐지는 모양: bash 의 {KRX,--qty,5000}, PowerShell 의 @more
+_SPREADS = re.compile(r"\{.*(?:,|\.\.).*\}|^@")
 _MCP_SUBMIT = re.compile(r"^mcp__.+__kiwoom_order_submit$")
 # kwcli 1.0.3 api_commands.csv 에서 safety_policy=order_write 인 명령 전부.
 _WRITE_ORDERS = {
@@ -77,10 +94,6 @@ _TICKER = re.compile(r"^[A-Z][A-Z0-9.\-]{0,9}$")
 PRICED = {"limit", "conditional-limit", "after-hours-single", "limit-ioc", "limit-fok", "stop-limit",
            "vwap-limit", "twap-limit", "loc"}
 _FALSY = {False, None, "false", "False", "0", ""}  # False == 0
-
-
-class Unparseable(ValueError):
-    """주문 전송 시도로 보이지만 필드를 읽지 못했다."""
 
 
 @dataclass(frozen=True)
@@ -119,7 +132,16 @@ def looks_like_order(event: dict) -> bool:
         return True
     if name not in SHELL_TOOLS and not name.startswith("mcp__"):
         return False
+    return _names_order(event) or _may_hide_order(event)
+
+
+def _names_order(event: dict) -> bool:
     return any(_CANDIDATE.search(_SQUASH.sub("", t)) for t in _uncommented(_joined(event)))
+
+
+def _may_hide_order(event: dict) -> bool:
+    text = _SQUASH.sub("", _joined(event))
+    return bool(_CLI_WORD.search(text) and (_INTERPRETER.search(text) or _SCRIPT_FILE.search(text) or ("$" in text and _CONFIRM.search(text))))
 
 
 def orders_from_event(event: dict) -> list[Order]:
@@ -129,6 +151,14 @@ def orders_from_event(event: dict) -> list[Order]:
     if _MCP_SUBMIT.match(name):
         return _from_mcp(tool_input)
     if not looks_like_order(event):
+        return []
+    if _may_hide_order(event):
+        try:
+            _reject_hidden(split(_command(event), powershell=name == "PowerShell", functions=True))
+        except ShellSyntaxError as exc:
+            if sends_order(_command(event), python=False):
+                raise Unparseable(_IN_CODE) from exc
+    if not _names_order(event):
         return []
     try:
         segments = split(_command(event), powershell=name == "PowerShell")
@@ -176,7 +206,7 @@ def _from_segments(segments: list[Segment]) -> list[Order]:
     order_arrays: set[str] = set()
     for before, seg in zip([Segment(), *segments], segments, strict=False):
         words = command_words(seg.words)
-        array = _ARRAY_NAME.match(before.words[-1]) if before.words else None
+        array = ARRAY_NAME.match(before.words[-1]) if before.words else None
         if array and array[2] and array[1] in order_arrays:   # args+=(--qty 5000): 뒤의 값이 이긴다
             raise Unparseable("주문이 든 배열에 덧붙인 인자는 해석하지 않는다 — 주문 명령 전체를 한 줄로 직접 실행")
         text_only = is_text_only(words)
@@ -199,13 +229,17 @@ def _from_segments(segments: list[Segment]) -> list[Order]:
                     seg.feeds_runner or (seg.next is not None and not _only_text(seg.next))):
                 raise Unparseable("셸로 넘기는 주문 글은 해석하지 않는다 — 주문 명령을 그대로 실행")
             continue
-        repeats = bool(words) and (words[0].lower() in _LOOP_HEADS or words[0] == "%"
-                                   or bool(_LOOP_ANY.intersection(w.lower() for w in words)))
+        repeats = bool(words) and (words[0].lower() in LOOP_HEADS or words[0] == "%"
+                                   or bool(LOOP_ANY.intersection(w.lower() for w in words)))
         if repeats and (_mentions_order(words) or (any_order and not _xargs_reads(words))):
             raise Unparseable("반복문·xargs·find -exec 안의 주문은 보지 않는다 — 주문은 한 건씩 단독 명령으로")
         order = _from_words(words)
         if order is not None:
             orders.append(order)
+            if seg.ends == "(":   # PowerShell: --exchange ($more)
+                raise Unparseable("괄호로 넘긴 인자는 해석하지 않는다 — 값을 그대로 적는다")
+            if seg.starts == "{" and before.words and before.words[-1] == "=":   # PowerShell: $b = { 주문 }; & $b; & $b
+                raise Unparseable("변수에 담은 스크립트 블록은 몇 번 실행하는지 셀 수 없다 — 주문 명령 전체를 한 줄로 직접 실행")
             if array:
                 order_arrays.add(array[1])
         elif stored and _CONFIRM.search(" ".join(seg.words)) and not (
@@ -213,7 +247,60 @@ def _from_segments(segments: list[Segment]) -> list[Order]:
             raise Unparseable("변수·함수·별칭에 담은 주문은 해석하지 않는다 — 주문 명령 전체를 한 줄로 직접 실행")
     if orders and any(program(command_words(s.words)) in _SCHEDULERS for s in segments):
         raise Unparseable("예약 실행(crontab·at)하는 주문은 횟수를 셀 수 없어 막는다")
-    return orders
+    return orders + repeated_runs(segments, _from_words, documents)
+
+
+_IN_CODE = "코드가 만드는 주문은 해석하지 않는다(일부가 변수에 있어도) — 주문 명령 전체를 한 줄로 직접 실행"
+
+
+def scripts_order(text: str, path: str) -> bool:
+    """스크립트 파일에 쓰는 글이 주문을 보내나. 매수·매도 구분 같은 일부가 변수에 있어도 찾는다."""
+    return orderish_text(text) or sends_order(text, python=path.lower().endswith(".py"))
+
+
+def _reject_hidden(segments: list[Segment], depth: int = 0) -> None:
+    """주문 명령의 일부가 변수에 있는 구간과, 주문을 만드는 코드를 막는다."""
+    documents = _documents(segments)
+    live = [s for s in segments if id(s.body) not in documents]
+    for body in {id(s.body): s.body for s in segments if s.body}.values():
+        if body.host and _runs_as_code(body, segments, documents) and sends_order(body.text):
+            raise Unparseable(_IN_CODE)
+    for seg in live:
+        words = command_words(seg.words)
+        if is_text_only(words):
+            words = []
+        elif any(w == "--confirm" or w.startswith("--confirm=") for w in words):
+            path = words[:next(i for i, w in enumerate(words) if w.startswith("--"))]
+            if any(map(_expands, path[1:])) and _CLI_NAMES.intersection(program([w]) for w in path):
+                raise Unparseable("주문 명령의 일부가 변수임 — 주문 명령 전체를 한 줄로 직접 실행")
+        coded = any(runs_code(program([w])) for w in words)
+        for word in words if coded else ():
+            if len(word) > 20 and sends_order(word):
+                raise Unparseable(_IN_CODE)
+        if depth > 5:
+            continue
+        for word in seg.words:   # out=$(python3 -c '…'), bash -c "python3 -c …"
+            if not _INTERPRETER.search(word):
+                continue
+            inner = [word] if words and not coded and re.search(r"\s", word) else []
+            try:
+                inner += substitutions(word) if substitutes(word) else []
+                for command in inner:
+                    _reject_hidden(split(command, functions=True), depth + 1)
+            except ShellSyntaxError:
+                if sends_order(word, python=False):
+                    raise Unparseable(_IN_CODE) from None
+
+
+def _runs_as_code(body: Body, segments: list[Segment], documents: set[int]) -> bool:
+    """셸이 아닌 프로그램에 넘기거나 스크립트로 쓰는 본문인가. 셸에 넘기는 본문은 구간으로 나눠 따로 본다."""
+    if id(body) not in documents:
+        return not body.host.takes_shell
+    files = _files_written(body.host)
+    if any(f.lower().endswith(SCRIPT_EXT) for f in files):
+        return True
+    return any(f in s.words or f in s.inputs for s in segments if s is not body.host and not is_text_only(command_words(s.words))
+               for f in files)
 
 
 def _documents(segments: list[Segment]) -> set[int]:
@@ -327,7 +414,7 @@ def _reject_extra(extra: list[str]) -> None:
 def _reject_variables(flags: dict[str, str]) -> None:
     """따옴표 없는 변수는 값 하나가 아닐 수 있다(X='KRX --qty 5000')."""
     for key, value in flags.items():
-        if _expands(value):
+        if _expands(value) or _SPREADS.search(value):
             raise Unparseable(f"--{key} 값이 변수임: {value!r} — 값을 그대로 적는다")
 
 

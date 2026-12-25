@@ -55,7 +55,8 @@ See the [README](../README.en.md#inspection-rules--defaults) for a quick summary
 - **Unparseable orders are blocked**, including:
   - Orders using stock names or variables (`$C`), abbreviated flags (`--mark`), or leftover arguments that are not `--flag value` (`$ARGS`)
   - Orders inside loops, functions, `xargs`, `watch`, or `find -exec`
-  - Orders added to an array later (`args+=(…)`) or kept in a Python argument list. Splitting an order over several lines does not change the decision
+  - Orders changed after they were put in an array (`args+=(…)`, `args[7]=…`, `"${args[@]}" --qty …`, slices, `set -- "${args[@]}" …`). Splitting an order over several lines does not change the decision
+  - Orders built by code such as Python, even when the side or a flag comes from a variable, an f-string, `+`, `join` or `append`. Previews without `--confirm` and read-only commands are not blocked
   - Orders wrapped in `bash -c "…"`, `$( )`, or quotes, or piped into a shell (`echo … | bash`)
   The agent receives a reason instructing it to run with explicit ticker codes, one order at a time.
   Writing script files containing orders (`.sh`, `.py`, `.ps1`, etc.) is also blocked.
@@ -63,7 +64,7 @@ See the [README](../README.en.md#inspection-rules--defaults) for a quick summary
 - **Counts only track executed calls.** Recording happens in `PostToolUse` and `PostToolUseFailure`, so orders rejected by the human at the permission prompt are not counted.
   With the plugin, the preview is what counts, so a preview you never submit still uses one attempt.
   Calls that time out or fail are counted, because the order may already have been sent.
-  If a single call contains multiple orders, each earlier order is counted before evaluating the next.
+  If a single call contains multiple orders, each earlier order is counted before evaluating the next. An array holding an order (or a copy of it) counts once each time it runs.
 
 ## Inspected Order Paths
 
@@ -86,6 +87,7 @@ This hook is a seatbelt, not a vault.
 - **Calls bypassing hooks.** The following are not seen:
   - Running a script file (`bash o.sh`) — only writing orders into `.sh`, `.bash`, `.zsh`, `.py`, `.ps1`, `.bat` or `.cmd` files is blocked. For MCP shell tools only the `command`, `cmd` and `script` fields are read
   - Agent calling REST APIs directly from Python
+  - Orders that only show up through values from outside the code: `--confirm` or the command name read from a file, an environment variable or encoded text. In languages other than Python (`node`, `perl`, …) only a variable right after `orders` is noticed
   - Direct `POST` requests to the plugin runtime HTTP endpoint
   - Manual orders clicked by a human in the Trading Surface UI
 - **Outside Claude Code.** Hooks only run in Claude Code; MCP calls from Claude Desktop, Codex, or Cursor pass through.
@@ -97,6 +99,8 @@ This hook is a seatbelt, not a vault.
   do not see each other, and an order interrupted with Esc is not recorded.
 - **Cannot guarantee prevention of guard tampering.** Writing or deleting the config/state directories or the installed plugin copy, `kog resume`, disabling the plugin, and `disableAllHooks` are blocked,
   but string matching can be worked around by a determined agent. Account-level limits remain the true last line of defense.
+  Commands that delete those files without naming the guard's folder are blocked too: removing a parent folder (`rm -rf ~/.config`, `~/.config/{a,b}`), `find ~/.local/state -type f -delete`, passing such a list to `xargs rm`, `while read` or `for`, and Python that builds the path from parts. A `find` whose tests cannot match a guard file (`-name '*.pyc'`) is not blocked.
+  Still missed: a variable set outside the command (`rm -rf "$DIR"`), existing script files, other programs such as `chmod` or `tar --remove-files`, and paths assembled in languages other than Python.
   Simple read commands such as `cat` and `grep` are allowed; a command that mentions the guard along with variables, `$( )`, loops or unknown programs is blocked. A `settings.json` that enables this plugin can only be changed with the Edit and Write tools, not from the shell.
 - **No market-price checks.** Previous close, price-limit bands, and deviation from current price are not in v0.1;
   they will not be added until quote response fields are verified against the live server.
