@@ -49,7 +49,7 @@ def _writes_order_script(event: dict) -> bool:
     if str(event.get("tool_name") or "") not in EDIT_TOOLS or not isinstance(tool_input, dict):
         return False
     path = str(tool_input.get("file_path") or "").lower()
-    return path.endswith(parse.SCRIPT_EXT) and parse.orderish_text(edited_text(tool_input))
+    return path.endswith(parse.SCRIPT_EXT) and parse.scripts_order(edited_text(tool_input), path)
 
 
 def _risk_reducing(order: parse.Order) -> bool:
