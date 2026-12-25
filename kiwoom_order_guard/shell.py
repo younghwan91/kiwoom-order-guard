@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from typing import Self
 
 __all__ = ["Segment", "ShellSyntaxError", "command_words", "is_text_only", "program", "split", "substitutes"]
 
@@ -26,6 +27,7 @@ _SHELLS = r"sh|bash|zsh|dash|ksh|fish|pwsh|powershell|iex|invoke-expression|eval
 _SHELL_RUNNER = re.compile(rf"^(?:{_SHELLS})$")
 _ANY_RUNNER = re.compile(rf"^(?:{_SHELLS}|python[\d.]*|perl|ruby|node|ssh|at|batch|crontab)$")
 _ASSIGNMENT = re.compile(r"^\w+\+?=")
+_ARRAY = re.compile(r"^\w+\+?=$")   # args=( … ) 의 여는 괄호 앞
 _PREFIXES = {"then", "do", "else", "elif", "if", "!", "time", "sudo", "env", "command", "nohup", "exec"}
 
 _REDIRECT = re.compile(r"<<<|<<-|<<|<>|<&|>>|>&|>\||[<>]")
@@ -50,12 +52,20 @@ class Segment:
     inputs: list[str] = field(default_factory=list)    # < 로 읽는 파일
     feeds_shell: bool = False                          # 출력이 파이프를 따라 셸로 들어간다
     feeds_runner: bool = False                         # 〃 셸이나 인터프리터로 들어간다
+    body: Body | None = field(default=None, repr=False)   # heredoc·<<< 본문에서 나온 구간이면 그 본문
+    next: Segment | None = field(default=None, repr=False)            # | 로 출력을 받는 구간
     # 아래는 split 안에서만 쓴다
-    next: Segment | None = field(default=None, repr=False)
     members: list[Segment] = field(default_factory=list, repr=False)   # `| ( … )` 처럼 묶음이 입력을 받을 때 그 안
     closes: list[Segment] = field(default_factory=list, repr=False)    # 바로 앞에서 닫힌 묶음
     takes_shell: bool = field(default=False, repr=False)
     takes_runner: bool = field(default=False, repr=False)
+
+
+@dataclass(eq=False)
+class Body:
+    """heredoc·``<<<`` 본문. 무엇을 하는 글인지는 받는 명령(host)이 정한다: 파이썬이면 코드, ``cat > a.md`` 면 문서."""
+    text: str = ""
+    host: Segment | None = None
 
 
 class _Op(str):
@@ -68,6 +78,15 @@ class _Output(str):
 
 class _Input(str):
     """입력 리다이렉션의 파일 이름."""
+
+
+class _BodyMark(_Op):
+    """본문의 자리. 같은 표시가 받는 명령 안에 한 번, 본문의 앞뒤에 한 번씩 나온다."""
+
+    def __new__(cls) -> Self:
+        mark = super().__new__(cls, "")
+        mark.body = Body()
+        return mark
 
 
 def command_words(words: list[str]) -> list[str]:
@@ -99,8 +118,19 @@ def split(command: str, *, powershell: bool = False) -> list[Segment]:
     tokens = _Lexer(command, powershell, trusts_cat=not _CAT_REPLACED.search(command)).run()
     segments = [Segment()]
     open_groups: list[int] = []
+    bodies: list[Body] = []   # 지금 읽는 본문(겹치면 안쪽이 뒤)
     for i, tok in enumerate(tokens):
         last = segments[-1]
+        if isinstance(tok, _BodyMark):
+            if tok.body.host is None:
+                tok.body.host = last
+                continue
+            if bodies and bodies[-1] is tok.body:
+                bodies.pop()
+            else:
+                bodies.append(tok.body)
+            segments.append(Segment(body=bodies[-1] if bodies else None))
+            continue
         if isinstance(tok, _Output):
             last.outputs.append(tok)
             continue
@@ -113,7 +143,7 @@ def split(command: str, *, powershell: bool = False) -> list[Segment]:
         before, after = (tokens[i - 1] if i else _Op("")), (tokens[i + 1] if i + 1 < len(tokens) else "")
         if tok == "(" and isinstance(after, _Op) and after == ")" and not isinstance(before, _Op):
             raise ShellSyntaxError("함수 안의 주문은 보지 않는다 — 주문은 한 건씩 단독 명령으로")
-        new = Segment()
+        new = Segment(body=last.body)
         if tok in ("|", "|&"):
             for source in _pipe_sources(segments):
                 source.next = source.next or new
@@ -165,8 +195,9 @@ class _Lexer:
         self.word: list[str] | None = None   # 지금 단어의 조각들. None = 단어 밖
         self.quoted = False
         self.redirect = ""                # 바로 앞 리다이렉션 연산자 — 다음 단어는 인자가 아니라 파일
-        self.heredocs: list[tuple[str, bool, bool]] = []   # (끝 표시, <<- 인가, 끝 표시에 따옴표)
-        self.here_strings: list[str] = []
+        self.in_array = False             # args=( … ) 안: 줄바꿈은 빈칸과 같다
+        self.heredocs: list[tuple[str, bool, bool, _BodyMark]] = []   # (끝 표시, <<- 인가, 끝 표시에 따옴표, 자리)
+        self.here_strings: list[tuple[str, _BodyMark]] = []
 
     def run(self) -> list[str]:
         i, text = 0, self.text
@@ -198,6 +229,9 @@ class _Lexer:
                 i += 1
             elif ch == "\n":
                 self._flush()
+                if self.in_array and not self.heredocs and not self.here_strings:
+                    i += 1
+                    continue
                 self.out.append(_Op("\n"))
                 self._emit_here_strings()
                 i = self._read_heredocs(i + 1)
@@ -235,10 +269,13 @@ class _Lexer:
             return
         word, quoted, redirect = "".join(self.word), self.quoted, self.redirect
         self.word, self.quoted, self.redirect = None, False, ""
-        if redirect in ("<<", "<<-"):
-            self.heredocs.append((word, redirect == "<<-", quoted))
-        elif redirect == "<<<":
-            self.here_strings.append(word)
+        if redirect in ("<<", "<<-", "<<<"):
+            mark = _BodyMark()
+            self.out.append(mark)
+            if redirect == "<<<":
+                self.here_strings.append((word, mark))
+            else:
+                self.heredocs.append((word, redirect == "<<-", quoted, mark))
         elif redirect:
             self.out.append(_Output(word) if ">" in redirect else _Input(word))
         elif word in ("{", "}") and not quoted:
@@ -247,6 +284,10 @@ class _Lexer:
             self.out.append(word)
 
     def _operator(self, op: str) -> None:
+        if op == "(" and self.word is not None and not self.quoted and _ARRAY.match("".join(self.word)):
+            self.in_array = True
+        elif op == ")":
+            self.in_array = False
         self._flush()
         self.redirect = ""
         self.out.append(_Op(op))
@@ -272,7 +313,7 @@ class _Lexer:
     def _read_heredocs(self, i: int) -> int:
         """본문도 명령처럼 나눈다 — 셸에 먹이는 것인지 문서인지 여기서는 모른다."""
         while self.heredocs:
-            delimiter, strip_tabs, literal = self.heredocs.pop(0)
+            delimiter, strip_tabs, literal, mark = self.heredocs.pop(0)
             lines: list[str] = []
             while i < len(self.text):
                 end = self.text.find("\n", i)
@@ -282,24 +323,26 @@ class _Lexer:
                 if (line.lstrip("\t") if strip_tabs else line) == delimiter:
                     break
                 lines.append(line)
-            self._emit_body("\n".join(lines), expands=not literal)
+            self._emit_body("\n".join(lines), mark, expands=not literal)
         return i
 
     def _emit_here_strings(self) -> None:
-        for body in self.here_strings:
+        for body, mark in self.here_strings:
             self.out.append(_Op("\n"))
-            self._emit_body(body, expands=False)
+            self._emit_body(body, mark, expands=False)
         self.here_strings = []
 
-    def _emit_body(self, body: str, *, expands: bool) -> None:
+    def _emit_body(self, body: str, mark: _BodyMark, *, expands: bool) -> None:
         if self.depth >= _MAX_DEPTH:
             raise ShellSyntaxError("명령이 너무 깊게 겹침")
+        mark.body.text = body
+        self.out.append(mark)
         try:
             self.out += _Lexer(body, self.ps, depth=self.depth + 1, expands=expands,
                                trusts_cat=self.trusts_cat).run()
         except ShellSyntaxError:
             self.out.append(body)  # 셸 문법이 아닌 글(don't …) — 통째로 한 단어. 주문이 들었는지는 호출부가 본다
-        self.out.append(_Op("\n"))
+        self.out += [_Op("\n"), mark]
 
     def _literal_cats(self, body: str) -> str:
         """큰따옴표 안의 ``$(cat <<'EOF' … )`` 를 셸이 펼치지 않는 글로 바꾼다. 글 자체는 남겨 호출부가 본다."""

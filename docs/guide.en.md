@@ -55,6 +55,7 @@ See the [README](../README.en.md#inspection-rules--defaults) for a quick summary
 - **Unparseable orders are blocked**, including:
   - Orders using stock names or variables (`$C`), abbreviated flags (`--mark`), or leftover arguments that are not `--flag value` (`$ARGS`)
   - Orders inside loops, functions, `xargs`, `watch`, or `find -exec`
+  - Orders added to an array later (`args+=(…)`) or kept in a Python argument list. Splitting an order over several lines does not change the decision
   - Orders wrapped in `bash -c "…"`, `$( )`, or quotes, or piped into a shell (`echo … | bash`)
   The agent receives a reason instructing it to run with explicit ticker codes, one order at a time.
   Writing script files containing orders (`.sh`, `.py`, `.ps1`, etc.) is also blocked.

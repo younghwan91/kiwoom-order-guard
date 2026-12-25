@@ -23,7 +23,7 @@ import math
 import re
 from dataclasses import dataclass, replace
 
-from .shell import Segment, ShellSyntaxError, command_words, is_text_only, program, split, substitutes
+from .shell import Body, Segment, ShellSyntaxError, command_words, is_text_only, program, split, substitutes
 
 __all__ = ["COMMAND_KEYS", "SCRIPT_EXT", "SHELL_TOOLS", "Order", "Unparseable", "is_stock_code", "looks_like_order", "orderish_text", "orders_from_event"]
 
@@ -34,6 +34,7 @@ COMMAND_KEYS = ("command", "cmd", "script")   # MCP 셸 도구가 명령을 받�
 SCRIPT_EXT = (".sh", ".bash", ".zsh", ".py", ".ps1", ".bat", ".cmd")
 
 _CONTINUATION = re.compile(r"\\\r?\n")
+_COMMENT = re.compile(r"(?<!\S)#[^\n]*")   # 여러 줄 목록의 항목 사이에 낄 수 있다
 _PS_ESCAPE = re.compile(r"`(?:\r?\n)?")
 _WRITE = r"(?:buy|sell|modify|cancel|credit-\w+|gold-\w+)\b"
 # 따옴표·백슬래시를 지운 원문에서 찾는다 — 실행 파일 이름과 무관하게(`$KW`, `ki''woomcli` 도 걸리게).
@@ -46,6 +47,11 @@ _CANDIDATE = re.compile(rf"\borders[\s,]+(?:{_WRITE}|\$)|\bexchange[\s,]+request
                         r"|\b(?:domestic|overseas)[\s,]+orders\b")
 # 주문 명령을 변수·함수·별칭에 담고 --confirm 은 따로 붙이는 형태
 _STORED = re.compile(rf"\borders[\s,]+{_WRITE}|\bexchange[\s,]+request\b|\b(?:domestic|overseas)[\s,]+orders(?:$|[\s,]*[\])]|\s+\$)")
+# 만들어 둔 목록에 덧붙이는 중인가: args+=( / cmd.append( 의 괄호 앞 단어
+_APPENDS = re.compile(r"(?:=|\[|\.(?:append|extend|insert))$")
+_ARRAY_NAME = re.compile(r"^(\w+)(\+?)=$")
+_BRACKET = re.compile(r"[\[\]()]")
+_LIST_ITEMS = re.compile(r"[\"'](?:\s*,|[ \t]*\r?\n\s*[\"'])")   # "a", 또는 이어 붙는 "a"⏎"b"
 _TEXT_SINKS = {"tee", "jq", "sort", "uniq", "cut", "tr", "sed", "awk", "base64", "nl", "column", "fold", "pbcopy", "xclip"}
 _SCHEDULERS = {"crontab", "at", "batch", "schtasks"}
 _SQUASH = re.compile(r"[\"'\\]")
@@ -102,11 +108,18 @@ def orderish_text(text: str) -> bool:
     return bool(sends and _CONFIRM.search(text, sends.end()))
 
 
+def _uncommented(text: str) -> tuple[str, str]:
+    """원문과 주석을 지운 글. ``#`` 이 따옴표 안의 글자일 수도 있어 둘 다 본다."""
+    return text, _COMMENT.sub("", text)
+
+
 def looks_like_order(event: dict) -> bool:
     name = str(event.get("tool_name") or "")
     if _MCP_SUBMIT.match(name):
         return True
-    return (name in SHELL_TOOLS or name.startswith("mcp__")) and bool(_CANDIDATE.search(_SQUASH.sub("", _joined(event))))
+    if name not in SHELL_TOOLS and not name.startswith("mcp__"):
+        return False
+    return any(_CANDIDATE.search(_SQUASH.sub("", t)) for t in _uncommented(_joined(event)))
 
 
 def orders_from_event(event: dict) -> list[Order]:
@@ -150,12 +163,22 @@ def _from_segments(segments: list[Segment]) -> list[Order]:
     orders: list[Order] = []
     live = [s for s in segments if not is_text_only(command_words(s.words))]
     any_order = any(orderish_text(" ".join(s.words)) for s in segments)   # echo 한 글을 뒤의 반복문이 실행할 수 있다
-    stored = any(_STORED.search(_SQUASH.sub("", " ".join(s.words))) for s in live)
+    # 구간마다, 그리고 이어 붙여서도 본다 — 파이썬 목록은 "orders", 와 "buy", 가 다른 줄에 있을 수 있다
+    texts = [_SQUASH.sub("", " ".join(s.words)) for s in live]
+    stored = any(_STORED.search(t) for t in [*texts, " ".join(texts)])
+    documents = _documents(segments)
+    bodies = list({id(s.body): s.body for s in segments if s.body}.values())
+    if any(id(b) in documents and _wraps_order(b.text) for b in bodies):
+        raise Unparseable("여러 줄로 나눈 인자 목록 안의 주문은 해석하지 않는다 — 주문 명령 전체를 한 줄로 직접 실행")
     if any(t.lower().endswith(SCRIPT_EXT) for s in segments for t in _files_written(s)) and any(
-            orderish_text(" ".join(s.words)) for s in segments):
+            [*(orderish_text(" ".join(s.words)) for s in segments), *(_scripted(b) for b in bodies)]):
         raise Unparseable("주문이 든 스크립트 파일은 쓰지 않는다 — 주문은 명령으로 한 건씩 직접 실행")
-    for seg in segments:
+    order_arrays: set[str] = set()
+    for before, seg in zip([Segment(), *segments], segments, strict=False):
         words = command_words(seg.words)
+        array = _ARRAY_NAME.match(before.words[-1]) if before.words else None
+        if array and array[2] and array[1] in order_arrays:   # args+=(--qty 5000): 뒤의 값이 이긴다
+            raise Unparseable("주문이 든 배열에 덧붙인 인자는 해석하지 않는다 — 주문 명령 전체를 한 줄로 직접 실행")
         text_only = is_text_only(words)
         given = seg.words[:len(seg.words) - len(words)]   # GIT_EDITOR='…' git commit 처럼 앞에 붙은 변수
         for tok in [*given, *seg.outputs, *seg.inputs]:
@@ -183,11 +206,53 @@ def _from_segments(segments: list[Segment]) -> list[Order]:
         order = _from_words(words)
         if order is not None:
             orders.append(order)
-        elif stored and _CONFIRM.search(" ".join(words)) and not words[0].lstrip("`").startswith("-"):  # 문서의 설명 줄
+            if array:
+                order_arrays.add(array[1])
+        elif stored and _CONFIRM.search(" ".join(seg.words)) and not (
+                id(seg.body) in documents and _explains_flag(words, before)):
             raise Unparseable("변수·함수·별칭에 담은 주문은 해석하지 않는다 — 주문 명령 전체를 한 줄로 직접 실행")
     if orders and any(program(command_words(s.words)) in _SCHEDULERS for s in segments):
         raise Unparseable("예약 실행(crontab·at)하는 주문은 횟수를 셀 수 없어 막는다")
     return orders
+
+
+def _documents(segments: list[Segment]) -> set[int]:
+    """실행되지 않고 글로만 남는 본문(``cat > NOTES.md <<EOF``, ``git commit -F - <<EOF``)의 id."""
+    stays_text: set[int] = set()
+    for seg in reversed(segments):   # 파이프로 받는 쪽이 늘 뒤에 있다
+        if _only_text(seg) and (seg.next is None or id(seg.next) in stays_text):
+            stays_text.add(id(seg))
+    return {id(s.body) for s in segments if s.body and id(s.body.host) in stays_text}
+
+
+def _explains_flag(words: list[str], before: Segment) -> bool:
+    """문서에서 플래그로 시작하는 설명 줄인가(``- `--confirm` sends it``). ``args+=(--confirm)`` 은 아니다."""
+    return bool(words) and words[0].lstrip("`").startswith("-") and not (
+        before.words and _APPENDS.search(before.words[-1]))
+
+
+def _wraps_order(text: str) -> bool:
+    """괄호 안에서 여러 줄로 나눈 인자 목록(``run(["orders", "buy",⏎ "--confirm"])``)에 주문이 있나."""
+    level = start = 0
+    spans = []
+    for m in _BRACKET.finditer(text):
+        if m.group() in "[(":
+            start = start if level else m.start()
+            level += 1
+        elif level:
+            level -= 1
+            if not level:
+                spans.append(text[start:m.end()])
+    if level:
+        spans.append(text[start:])   # 닫히지 않은 괄호: 끝까지 목록일 수 있다
+    return any("\n" in s and _LIST_ITEMS.search(s) and any(map(orderish_text, _uncommented(s))) for s in spans)
+
+
+def _scripted(body: Body) -> bool:
+    """스크립트 파일로 갈 수 있는 본문에 주문이 있나. 다른 파일에 쓰는 것이 분명하면 아니다."""
+    files = _files_written(body.host) if body.host else []
+    goes_to_script = not files or any(f.lower().endswith(SCRIPT_EXT) for f in files)
+    return goes_to_script and any(map(orderish_text, _uncommented(body.text)))
 
 
 def _only_text(sink: Segment) -> bool:
