@@ -8,10 +8,12 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Self
 
-__all__ = ["Segment", "ShellSyntaxError", "command_words", "is_text_only", "program", "split", "substitutes"]
+__all__ = ["Segment", "ShellSyntaxError", "Unparseable", "command_words", "is_text_only", "program", "split", "substitutes",
+           "substitutions"]
 
 # 인자를 실행하지 않고 글자로만 다루는 명령 — 이걸로 시작하는 구간의 "orders buy" 는 주문이 아니다
 _TEXT_ONLY = {"grep", "egrep", "fgrep", "rg", "ag", "echo", "printf", "cat", "less", "more", "head", "tail",
@@ -38,11 +40,16 @@ _PLAIN = re.compile(r"[^\s'\"\\`$#<>&;|(){}]+")
 # 이스케이프를 풀기 전의 원문에만 쓴다. 푼 뒤에는 `x\` 다음 줄의 끝 표시나 `\$(` 를 구별할 수 없다.
 _LITERAL_CAT = re.compile(r"\$\(cat <<'(\w+)'\n((?:(?![ \t]*\1[ \t]*\r?\n)[^\n]*\n)*)\1\n[ \t]*\)")
 _CAT_REPLACED = re.compile(r"\bfunction\s+cat\b|\bcat\s*=|\bPATH\+?=")
+_SUBSTITUTION = re.compile(r"\$\(|`")
 _MAX_DEPTH = 40
 
 
 class ShellSyntaxError(ValueError):
     """나눌 수 없는 명령."""
+
+
+class Unparseable(ValueError):
+    """주문 전송 시도로 보이지만 필드를 읽지 못했다."""
 
 
 @dataclass
@@ -54,6 +61,8 @@ class Segment:
     feeds_runner: bool = False                         # 〃 셸이나 인터프리터로 들어간다
     body: Body | None = field(default=None, repr=False)   # heredoc·<<< 본문에서 나온 구간이면 그 본문
     next: Segment | None = field(default=None, repr=False)            # | 로 출력을 받는 구간
+    starts: str = ""                                   # 이 구간을 연 연산자와 닫은 연산자
+    ends: str = ""
     # 아래는 split 안에서만 쓴다
     members: list[Segment] = field(default_factory=list, repr=False)   # `| ( … )` 처럼 묶음이 입력을 받을 때 그 안
     closes: list[Segment] = field(default_factory=list, repr=False)    # 바로 앞에서 닫힌 묶음
@@ -144,7 +153,8 @@ def split(command: str, *, powershell: bool = False, functions: bool = False) ->
         before, after = (tokens[i - 1] if i else _Op("")), (tokens[i + 1] if i + 1 < len(tokens) else "")
         if not functions and tok == "(" and isinstance(after, _Op) and after == ")" and not isinstance(before, _Op):
             raise ShellSyntaxError("함수 안의 주문은 보지 않는다 — 주문은 한 건씩 단독 명령으로")
-        new = Segment(body=last.body)
+        new = Segment(body=last.body, starts=str(tok))
+        last.ends = str(tok)
         if tok in ("|", "|&"):
             for source in _pipe_sources(segments):
                 source.next = source.next or new
@@ -163,6 +173,15 @@ def split(command: str, *, powershell: bool = False, functions: bool = False) ->
 def substitutes(word: str) -> bool:
     """글자만 다루는 명령의 인자라도 ``$( )``·백틱 안은 셸이 실행한다."""
     return bool(re.search(r"\$\(|`|\$\{[\s|]", word))   # ${ cmd; } 는 bash 5.3
+
+
+def substitutions(word: str) -> Iterator[str]:
+    """단어 안의 ``$( )``·백틱이 실행하는 명령들(바깥 것만). 짝이 맞지 않으면 :class:`ShellSyntaxError`."""
+    i = 0
+    while m := _SUBSTITUTION.search(word, i):
+        lexer = _Lexer(word, powershell=False)
+        i = lexer._skip_backtick(m.start()) if m.group() == "`" else lexer._skip_nested(m.end() - 1)
+        yield word[m.end():i - 1]
 
 
 def _pipe_sources(segments: list[Segment]) -> list[Segment]:

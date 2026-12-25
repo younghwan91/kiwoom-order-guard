@@ -55,7 +55,8 @@ See the [README](../README.en.md#inspection-rules--defaults) for a quick summary
 - **Unparseable orders are blocked**, including:
   - Orders using stock names or variables (`$C`), abbreviated flags (`--mark`), or leftover arguments that are not `--flag value` (`$ARGS`)
   - Orders inside loops, functions, `xargs`, `watch`, or `find -exec`
-  - Orders added to an array later (`args+=(…)`) or kept in a Python argument list. Splitting an order over several lines does not change the decision
+  - Orders changed after they were put in an array (`args+=(…)`, `args[7]=…`, `"${args[@]}" --qty …`, slices, `set -- "${args[@]}" …`). Splitting an order over several lines does not change the decision
+  - Orders built by code such as Python, even when the side or a flag comes from a variable, an f-string, `+`, `join` or `append`. Previews without `--confirm` and read-only commands are not blocked
   - Orders wrapped in `bash -c "…"`, `$( )`, or quotes, or piped into a shell (`echo … | bash`)
   The agent receives a reason instructing it to run with explicit ticker codes, one order at a time.
   Writing script files containing orders (`.sh`, `.py`, `.ps1`, etc.) is also blocked.
@@ -63,7 +64,7 @@ See the [README](../README.en.md#inspection-rules--defaults) for a quick summary
 - **Counts only track executed calls.** Recording happens in `PostToolUse` and `PostToolUseFailure`, so orders rejected by the human at the permission prompt are not counted.
   With the plugin, the preview is what counts, so a preview you never submit still uses one attempt.
   Calls that time out or fail are counted, because the order may already have been sent.
-  If a single call contains multiple orders, each earlier order is counted before evaluating the next.
+  If a single call contains multiple orders, each earlier order is counted before evaluating the next. An array holding an order (or a copy of it) counts once each time it runs.
 
 ## Inspected Order Paths
 
@@ -86,6 +87,7 @@ This hook is a seatbelt, not a vault.
 - **Calls bypassing hooks.** The following are not seen:
   - Running a script file (`bash o.sh`) — only writing orders into `.sh`, `.bash`, `.zsh`, `.py`, `.ps1`, `.bat` or `.cmd` files is blocked. For MCP shell tools only the `command`, `cmd` and `script` fields are read
   - Agent calling REST APIs directly from Python
+  - Orders that only show up through values from outside the code: `--confirm` or the command name read from a file, an environment variable or encoded text. In languages other than Python (`node`, `perl`, …) only a variable right after `orders` is noticed
   - Direct `POST` requests to the plugin runtime HTTP endpoint
   - Manual orders clicked by a human in the Trading Surface UI
 - **Outside Claude Code.** Hooks only run in Claude Code; MCP calls from Claude Desktop, Codex, or Cursor pass through.
