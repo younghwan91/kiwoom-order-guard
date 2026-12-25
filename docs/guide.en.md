@@ -99,6 +99,8 @@ This hook is a seatbelt, not a vault.
   do not see each other, and an order interrupted with Esc is not recorded.
 - **Cannot guarantee prevention of guard tampering.** Writing or deleting the config/state directories or the installed plugin copy, `kog resume`, disabling the plugin, and `disableAllHooks` are blocked,
   but string matching can be worked around by a determined agent. Account-level limits remain the true last line of defense.
+  Commands that delete those files without naming the guard's folder are blocked too: removing a parent folder (`rm -rf ~/.config`, `~/.config/{a,b}`), `find ~/.local/state -type f -delete`, passing such a list to `xargs rm`, `while read` or `for`, and Python that builds the path from parts. A `find` whose tests cannot match a guard file (`-name '*.pyc'`) is not blocked.
+  Still missed: a variable set outside the command (`rm -rf "$DIR"`), existing script files, other programs such as `chmod` or `tar --remove-files`, and paths assembled in languages other than Python.
   Simple read commands such as `cat` and `grep` are allowed; a command that mentions the guard along with variables, `$( )`, loops or unknown programs is blocked. A `settings.json` that enables this plugin can only be changed with the Edit and Write tools, not from the shell.
 - **No market-price checks.** Previous close, price-limit bands, and deviation from current price are not in v0.1;
   they will not be added until quote response fields are verified against the live server.

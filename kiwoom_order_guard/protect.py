@@ -17,8 +17,11 @@ from functools import lru_cache
 from pathlib import Path
 
 from .config import config_dir, state_dir
+from .deletes import MAY_DELETE, deletes_guard
 from .harmless import is_harmless
 from .parse import COMMAND_KEYS, SHELL_TOOLS
+from .places import Places
+from .pyfiles import MAY_CHANGE, changes_guard
 from .shell import Segment, ShellSyntaxError, command_words, is_text_only, program, split, substitutes
 
 __all__ = ["EDIT_TOOLS", "edited_text", "touches_guard"]
@@ -59,6 +62,8 @@ _ENABLED = re.compile(r'"kiwoom-order-guard@[^"]*"\s*:\s*true')
 _ENTRY = re.compile(r'"kiwoom-order-guard@[^"]*"')
 # 이 글자가 하나도 없는 셸 명령은 나눠 보지 않는다(모든 Bash 호출에서 돌기 때문)
 _HINT = re.compile(r"kiwoom|\bkog\b|\bstop\b|settings|disableallhooks|plugin|\.config|\.local|appdata|\.claude")
+
+_RUNS_CODE = re.compile(r"\b(?:python|node|deno|bun|perl|ruby|php)")
 
 _READERS = {"stat", "file", "test", "[", "[[", "sort", "uniq", "cut", "cmp", "tree", "sha256sum", "md5sum", "jq",
             "cd", "pushd", "set-location", "realpath", "readlink", "get-content", "gc", "type", "dir",
@@ -128,7 +133,7 @@ def _absolute(path: str, cwd: str) -> str:
     """홈과 cwd 를 풀고 .. 를 접는다(대소문자는 그대로). cwd 를 모르면 상대 경로로 남는다."""
     path = _HOME_VARS.sub(lambda _: str(Path.home()), path).replace("\\", "/")
     if cwd and not re.match(r"/|[A-Za-z]:|[$%]", path):
-        path = f"{cwd}/{path}"
+        path = f"{cwd}/{path}".replace("\\", "/")   # 바꾸지 않으면 .. 이 C:\… 전체를 한 폴더로 보고 지운다
     return posixpath.normpath(path) if path else ""
 
 
@@ -165,6 +170,19 @@ def _contains_guard(path: str, cwd: str) -> bool:
     targets = _guard_dirs() | {_fold(f"{claude}/plugins/cache/kiwoom-order-guard")}
     return len(pattern) > 1 and any(
         fnmatchcase("/".join(t.split("/")[:len(pattern)]), "/".join(pattern)) for t in targets)
+
+
+@lru_cache(maxsize=4)
+def _places(config: str, state: str, claude: str) -> Places:
+    """지우면 횟수·비상정지·설정이나 설치된 훅이 사라지는 파일들."""
+    plugin = f"{claude}/plugins/cache/kiwoom-order-guard"
+    folders = {config: ("config.toml", "STOP"), state: ("state.json", "initialized"),
+               plugin: ("kiwoom-order-guard/0/hooks/hooks.json", "kiwoom-order-guard/0/kiwoom_order_guard/hook.py")}
+    return Places({**{_real(k): v for k, v in folders.items()}, **folders}, _absolute)
+
+
+def _guard_places() -> Places:
+    return _places(str(config_dir()), str(state_dir()), os.environ.get("CLAUDE_CONFIG_DIR") or str(Path.home() / ".claude"))
 
 
 # ------------------------------------------------------------------ Claude Code 설정 파일
@@ -214,6 +232,8 @@ def _shell(command: str, cwd: str, *, powershell: bool = False, depth: int = 0) 
     # bash 는 따옴표 없는 C:\Users 의 \ 를 지우지만, 뜻한 경로는 분명하니 그대로 읽는다
     command = _DRIVE_PATH.sub(lambda m: m.group().replace("\\", "/"), command)
     folded = _fold(command)
+    if not depth and (reason := _indirect(command, folded, cwd, powershell)):
+        return reason
     if not _HINT.search(folded) and not any(posixpath.basename(d) in folded for d in _guard_dirs()):
         return None
     try:
@@ -239,6 +259,19 @@ def _shell(command: str, cwd: str, *, powershell: bool = False, depth: int = 0) 
             segments, _writable_after_cds(segments, start), has_heredoc="<<" in command):
         return _HUMAN + ". 읽기는 cat·grep 같은 명령 하나로"
     return None
+
+
+def _indirect(command: str, folded: str, cwd: str, powershell: bool) -> str | None:
+    """가드 폴더를 이름으로 적지 않은 삭제와, 경로를 조각으로 만드는 코드."""
+    runs = bool(_RUNS_CODE.search(folded) and MAY_CHANGE.search(command))
+    if not runs and not MAY_DELETE.search(folded):
+        return None
+    places = _guard_places()
+
+    def code(text: str, folder: str) -> bool:
+        return changes_guard(text, folder, places, shell=lambda c, f: _shell(c, f) is not None)
+
+    return _HUMAN if deletes_guard(command, cwd, places, powershell=powershell, code=code if runs else None) else None
 
 
 def _turns_plugin_off(folded: str) -> bool:
