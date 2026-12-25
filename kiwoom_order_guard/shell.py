@@ -114,7 +114,8 @@ def is_text_only(words: list[str]) -> bool:
     return words[:2] == ["kog", "check"] or head in _TEXT_ONLY
 
 
-def split(command: str, *, powershell: bool = False) -> list[Segment]:
+def split(command: str, *, powershell: bool = False, functions: bool = False) -> list[Segment]:
+    """``functions``: ``f()`` 를 만나도 그만두지 않는다(파이썬 본문의 ``main()`` 도 같은 모양이다)."""
     tokens = _Lexer(command, powershell, trusts_cat=not _CAT_REPLACED.search(command)).run()
     segments = [Segment()]
     open_groups: list[int] = []
@@ -141,7 +142,7 @@ def split(command: str, *, powershell: bool = False) -> list[Segment]:
             last.words.append(tok)
             continue
         before, after = (tokens[i - 1] if i else _Op("")), (tokens[i + 1] if i + 1 < len(tokens) else "")
-        if tok == "(" and isinstance(after, _Op) and after == ")" and not isinstance(before, _Op):
+        if not functions and tok == "(" and isinstance(after, _Op) and after == ")" and not isinstance(before, _Op):
             raise ShellSyntaxError("함수 안의 주문은 보지 않는다 — 주문은 한 건씩 단독 명령으로")
         new = Segment(body=last.body)
         if tok in ("|", "|&"):
